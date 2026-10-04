@@ -28,6 +28,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include "effects.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -37,7 +38,18 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+/* TIM6 (ADC trigger) runs at 288 kHz, TIM7 (DAC trigger) at 48 kHz, so every
+ * output sample is the average of OVERSAMPLE_RATIO input samples. Keep this in
+ * sync with the TIM6/TIM7 periods in CubeMX. */
+#define OVERSAMPLE_RATIO  6
 
+/* Output samples processed per DMA half-transfer. Bigger = fewer interrupts but
+ * more latency (total in->out latency is about 2 blocks, ~1.3 ms at 32). */
+#define BLOCK_SIZE        32
+
+#define ADC_BUF_LEN       (2 * BLOCK_SIZE * OVERSAMPLE_RATIO)  /* double buffer */
+#define DAC_BUF_LEN       (2 * BLOCK_SIZE)                     /* double buffer */
+#define DAC_MIDSCALE      2048
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -48,7 +60,12 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-uint16_t adc_value;
+/* Both buffers are filled/drained by circular DMA. The CPU only touches the
+ * half that DMA isn't currently using (see process_block). */
+static uint16_t adc_buf[ADC_BUF_LEN];
+static uint16_t dac_buf[DAC_BUF_LEN];
+
+volatile uint16_t adc_value;   /* last averaged input sample, for UART debug */
 char uart_msg[32];
 /* USER CODE END PV */
 
@@ -56,7 +73,7 @@ char uart_msg[32];
 void SystemClock_Config(void);
 static void MPU_Config(void);
 /* USER CODE BEGIN PFP */
-
+static void process_block(const uint16_t *in, uint16_t *out);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -101,9 +118,22 @@ int main(void)
   MX_ADC1_Init();
   MX_DAC_Init();
   MX_TIM6_Init();
+  MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
-  HAL_DAC_Start(&hdac, DAC_CHANNEL_1);
-  HAL_ADC_Start_DMA(&hadc1, (uint32_t*)&adc_value, 1);
+  /* Output silence (mid-scale) until the first processed block is ready. */
+  for (int i = 0; i < DAC_BUF_LEN; i++) {
+    dac_buf[i] = DAC_MIDSCALE;
+  }
+
+  HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_buf, ADC_BUF_LEN);
+  HAL_DAC_Start_DMA(&hdac, DAC_CHANNEL_1, (uint32_t*)dac_buf, DAC_BUF_LEN, DAC_ALIGN_12B_R);
+
+  /* Start both timers from zero back-to-back so they stay phase-locked: TIM7
+   * then fires exactly once per OVERSAMPLE_RATIO TIM6 ticks, which keeps the
+   * ADC and DAC DMA half-transfers in step with each other. */
+  __HAL_TIM_SET_COUNTER(&htim6, 0);
+  __HAL_TIM_SET_COUNTER(&htim7, 0);
+  HAL_TIM_Base_Start(&htim7);
   HAL_TIM_Base_Start(&htim6);
   /* USER CODE END 2 */
 
@@ -176,9 +206,41 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+/* Averages each group of OVERSAMPLE_RATIO raw ADC samples down to one sample,
+ * runs it through the effect chain and writes it to the DAC buffer.
+ * in:  BLOCK_SIZE * OVERSAMPLE_RATIO raw ADC samples
+ * out: BLOCK_SIZE DAC samples */
+static void process_block(const uint16_t *in, uint16_t *out)
+{
+  for (int i = 0; i < BLOCK_SIZE; i++) {
+    uint32_t sum = 0;
+    for (int j = 0; j < OVERSAMPLE_RATIO; j++) {
+      sum += *in++;
+    }
+
+    /* Keep the fractional part of the average -- that extra resolution is
+     * part of what oversampling buys us. */
+    float avg = (float)sum * (1.0f / OVERSAMPLE_RATIO);
+    adc_value = (uint16_t)avg;
+
+    float sample = sample_to_float(avg);
+    sample = process_chain(sample);
+    out[i] = float_to_sample(sample);
+  }
+}
+
+/* The ADC DMA just filled the first half of adc_buf. Because the timers are
+ * phase-locked, the DAC DMA has just finished reading the first half of
+ * dac_buf at the same moment and moved on to the second half, so the first
+ * half is free to refill. Same logic mirrored for the second half below. */
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
+{
+  process_block(&adc_buf[0], &dac_buf[0]);
+}
+
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
-  HAL_DAC_SetValue(&hdac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, adc_value);
+  process_block(&adc_buf[ADC_BUF_LEN / 2], &dac_buf[DAC_BUF_LEN / 2]);
 }
 /* USER CODE END 4 */
 
