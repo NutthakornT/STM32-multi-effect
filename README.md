@@ -19,7 +19,7 @@ The core analog-to-digital-to-analog signal path is built, debugged, and verifie
 - ✅ Full live passthrough: guitar in → ADC → DAC → analog output stage → amp, with a clean, unprocessed guitar tone confirmed by ear
 - ✅ ADC and DAC both hardware-timed by timers (TIM6 / TIM7) rather than free-running
 - ✅ Ten effects implemented and tested on hardware in `effects.c`: fuzz, overdrive, distortion, noise gate, phaser, flanger, chorus, tremolo, delay and reverb (see [Effects](#effects); parameters hardcoded for now)
-- 🔄 6× oversampling (288 kHz ADC, averaged down to 48 kHz output) with block-based DMA processing — implemented, not yet verified on hardware
+- ✅ 6× oversampling (288 kHz ADC, averaged down to 48 kHz output) with block-based DMA processing — verified on hardware, with an audible reduction in noise
 - ⬜ Multi-slot UI (footswitches, parameter-cycle buttons, rotary encoders) — not yet implemented
 - ⬜ LCD display for showing the active effect/parameter/value — not yet implemented
 - 🔄 Noise reduction — audible noise is reduced with gain staging and oversampling; the remaining causes are expected to be fixed by moving to a PCB (see [Known Issues](#known-issues))
@@ -154,8 +154,10 @@ The output has more noise than is typical for a guitar signal chain. Earlier sus
 
 ### Current mitigation
 
+These are listed in order of impact. Gain staging does most of the work; oversampling gives a smaller but audible improvement on top of it.
+
 - **Gain staging.** The input trimmer is set to the highest gain possible without clipping, so the guitar signal is as large as possible relative to the noise when it reaches the ADC. A volume potentiometer placed after the final DC-blocking capacitor (just before the output jack) then brings the overall level back down. Because the signal was made much larger than the noise first, turning both down together leaves a much better signal-to-noise ratio.
-- **6× oversampling** in firmware averages out random ADC noise (see [Signal Flow](#signal-flow-current-firmware)).
+- **6× oversampling** in firmware averages out random ADC noise (see [Signal Flow](#signal-flow-current-firmware)). Verified on hardware: it reduces the noise noticeably, but less than gain staging, as expected since averaging only removes random noise, not hum or buzz in the audio band.
 - **Noise gate** effect mutes the remaining hiss between notes (see [Effects](#effects)).
 - The gain trimmer may need retuning for a different guitar or pickup to stay just below clipping on hard picking.
 
@@ -170,7 +172,7 @@ The output has more noise than is typical for a guitar signal chain. Earlier sus
 
 - [ ] Move from breadboard to a PCB with a single-point (star) ground to address the remaining noise
 - [x] Oversampled, block-based ADC → DSP → DAC pipeline (TIM6/TIM7 + double-buffered DMA)
-- [ ] Verify oversampling on hardware and compare noise floor against the old single-sample path
+- [x] Verify oversampling on hardware (noise reduced; gain staging remains the bigger improvement)
 - [ ] Design and implement the fixed-slot effect architecture (compile-time effect assignment per slot, bypass flags, chained processing)
 - [ ] Implement per-slot UI: footswitch (EXTI, on/off), pushbutton (cycle parameters), rotary encoder (adjust value)
 - [ ] Add LCD display showing the active slot/parameter/value
