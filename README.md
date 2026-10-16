@@ -52,6 +52,12 @@ The core analog-to-digital-to-analog signal path is built, debugged, and verifie
 
 **System Clock:** 216 MHz
 
+**CORTEX_M7:**
+- CPU ICache: Enabled (required for real-time headroom, see [Performance](#performance-and-the-crackling-fix))
+- CPU DCache: Disabled (the DMA buffers rely on it being off)
+
+**Build:** the Debug configuration uses `-O0` for everything except `Core/Src/effects.c`, which has a per-file override to `-O2`. To change it, right-click the file → Properties → C/C++ Build → Settings → MCU GCC Compiler → Optimization.
+
 **ADC1:**
 - Clock Prescaler: PCLK2 divided by 4
 - Resolution: 12-bit (15 cycles)
@@ -100,7 +106,7 @@ Both timers are zeroed and started back-to-back, so they stay phase-locked at ex
 - **Filtering:** the 6-sample average reduces random (white) ADC noise and acts as a mild low-pass (about −3.8 dB at 24 kHz). It does not remove hum or buzz already present in the audio band.
 - **D-cache:** the Cortex-M7 data cache is currently disabled, which this DMA design relies on. If the cache is enabled later, the DMA buffers must be placed in non-cacheable memory (via the MPU) or have cache maintenance applied.
 
-The UART main loop prints `adc_value` (the most recent averaged input sample) every 100 ms for debugging.
+The UART main loop prints a debug line every 100 ms: `adc_value` (the most recent averaged input sample), the peak DSP load and the overrun count, for example `ADC: 2048  DSP peak: 19%  overruns: 0`.
 
 ## Effects
 
@@ -132,7 +138,7 @@ This follows the usual pedalboard order:
 
 ### Configuring effects
 
-Until the UI is built, each effect has an `*_enabled` flag and its parameters in the "Editable parameters" block at the top of `effects.c`. Change them there and reflash, or edit them live in the debugger.
+Until the UI is built, each effect has an `*_enabled` flag and its parameters in the "Editable parameters" block at the top of `effects.c`. Change them there and reflash. Because `effects.c` is compiled at `-O2`, editing these values live in the debugger may have no effect: nothing in the code writes to them yet, so the compiler is free to treat them as fixed numbers. They will be marked `volatile` when the encoder UI is added (see [Performance](#performance-and-the-crackling-fix)).
 
 ### Implementation notes
 
@@ -140,7 +146,46 @@ Until the UI is built, each effect has an `*_enabled` flag and its parameters in
 - **Cheap maths:** the LFOs use a parabolic sine approximation and the distortion uses a rational tanh approximation instead of `sinf()`/`tanhf()`, to keep per-sample CPU cost low.
 - **Memory:** effect buffers take about 115 KB of the 512 KB of RAM, mostly the delay (~56 KB) and the reverb (~55 KB).
 - **Levels:** the phaser and flanger resonate at high feedback, boosting some frequencies (up to ~4× at feedback 0.9). With many effects stacked the output can exceed full scale. `float_to_sample()` clamps it, which is heard as clipping, so lower the mix, level or output volume pot if needed.
-- **CPU:** there are about 4,500 CPU cycles available per output sample. Running every effect at once in the `-O0` debug build is the setup most likely to get close to that limit. If it crackles, build with `-O2`.
+- **CPU:** there are about 4,500 CPU cycles available per output sample. See [Performance](#performance-and-the-crackling-fix) for how load is measured and kept low.
+
+## Performance and the Crackling Fix
+
+### The problem
+
+Every effect worked on its own and in most combinations, but **chorus + reverb** together produced crackling, distorted-sounding output, which those two effects can't cause by themselves.
+
+### Investigation
+
+1. **Ruled out clipping.** The effect chain was compiled and run on a PC with a simulated plucked-guitar signal near full scale. Chorus + reverb peaked at 0.43, quieter than either effect alone, with no clipped samples. The crackle wasn't a level problem.
+2. **Counted the work per sample.** Disassembling `effects.c` at `-O0` showed the reverb at roughly 900 instructions per sample (8 comb filters × ~62 + 4 allpass filters × ~51 + overhead) and the chorus at about 190 more.
+3. **Checked the hardware configuration.** The I-cache was off, the flash ART accelerator and prefetch were off, and the code runs from flash with 7 wait states. Each instruction fetch stalled the CPU, so 1,100 instructions cost far more than 1,100 cycles.
+
+### Root cause: running out of CPU time
+
+The DSP runs in blocks of 32 samples, and each block must be finished within one block period (~0.67 ms, about 4,500 CPU cycles per sample). Chorus + reverb in a slow `-O0` build with no I-cache took longer than that. When a block isn't finished in time, the DAC DMA plays a half-buffer that's only partly written, which is heard as crackling. Reverb alone just fit, which is why only the heaviest combination failed.
+
+### The fix
+
+1. **Enabled the instruction cache** (CubeMX → System Core → CORTEX_M7 → CPU ICache). It only caches code, never data, so it's safe with the DMA buffers; the D-cache stays off. This brought the load back under the limit, but with chorus + delay + reverb the peak was still **92%**, too close for comfort.
+2. **Compiled `effects.c` at `-O2`** with a per-file override, leaving the rest of the project at `-O0` so it still debugs normally. Optimization keeps values in registers and inlines the small filter functions, so the DSP code becomes several times faster. Peak load dropped to **19%**.
+
+### Measuring DSP load
+
+`process_block()` is timed with the Cortex-M7 DWT cycle counter. These globals can be watched in Live Expressions:
+
+| Variable | Meaning |
+|---|---|
+| `dsp_cycles_peak` | Worst-case CPU cycles for one block since power-up |
+| `dsp_load_peak` | The same, as a percentage of the block's time budget |
+| `dsp_overruns` | Number of blocks that took longer than the budget (each one is an audible glitch) |
+
+The peak and overrun count are also printed over UART. As a rule of thumb, keep the peak under about **70–75%** to leave headroom for the UI (encoder, buttons, LCD) and interrupt jitter. The very first blocks after power-up run with a cold I-cache, so they can inflate the peak slightly. Reset `dsp_cycles_peak` and `dsp_load_peak` to 0 in the debugger to see the steady-state value.
+
+### Notes for the encoder UI
+
+- **Mark the parameters `volatile`.** At `-O2` the compiler can treat parameters that the code never writes as constants. Once the encoder writes them this stops being an issue, but marking them `volatile` guarantees the DSP interrupt always reads the latest value written by the encoder interrupt. It also makes live-editing in the debugger work again.
+- **Smooth parameter changes.** Sudden jumps in mix, level or delay time can cause clicks or "zipper" noise. Each parameter should glide to its new value over a few milliseconds.
+- **No locks needed for single values.** A 32-bit `float` write is atomic on the Cortex-M7, so the DSP can never read a half-written parameter.
 
 ## Known Issues
 
@@ -174,7 +219,8 @@ These are listed in order of impact. Gain staging does most of the work; oversam
 - [x] Oversampled, block-based ADC → DSP → DAC pipeline (TIM6/TIM7 + double-buffered DMA)
 - [x] Verify oversampling on hardware (noise reduced; gain staging remains the bigger improvement)
 - [ ] Design and implement the fixed-slot effect architecture (compile-time effect assignment per slot, bypass flags, chained processing)
-- [ ] Implement per-slot UI: footswitch (EXTI, on/off), pushbutton (cycle parameters), rotary encoder (adjust value)
+- [x] Fix crackling from CPU overrun (I-cache + `-O2` for `effects.c`) and add DSP load measurement
+- [ ] Implement per-slot UI: footswitch (EXTI, on/off), pushbutton (cycle parameters), rotary encoder (adjust value), with `volatile` and smoothed effect parameters
 - [ ] Add LCD display showing the active slot/parameter/value
 - [x] Implement effect algorithms: fuzz, overdrive, distortion, noise gate, phaser, flanger, chorus, tremolo, delay, reverb (hardcoded parameters)
 - [ ] Revisit analog front-end component values if the sample rate or gain staging changes
