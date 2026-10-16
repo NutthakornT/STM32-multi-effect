@@ -50,6 +50,7 @@
 #define ADC_BUF_LEN       (2 * BLOCK_SIZE * OVERSAMPLE_RATIO)  /* double buffer */
 #define DAC_BUF_LEN       (2 * BLOCK_SIZE)                     /* double buffer */
 #define DAC_MIDSCALE      2048
+#define OUTPUT_RATE       48000                                /* TIM7 / DAC rate */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -66,7 +67,15 @@ static uint16_t adc_buf[ADC_BUF_LEN];
 static uint16_t dac_buf[DAC_BUF_LEN];
 
 volatile uint16_t adc_value;   /* last averaged input sample, for UART debug */
-char uart_msg[32];
+char uart_msg[48];
+
+/* DSP load: how much of the time available per block process_block() uses.
+ * Above 100% the DAC plays a half-buffer that isn't finished yet, which is
+ * heard as crackling. Watch these in Live Expressions or over UART. */
+volatile uint32_t dsp_cycles_peak;   /* worst-case CPU cycles for one block */
+volatile uint32_t dsp_load_peak;     /* the same, as % of the block's time budget */
+volatile uint32_t dsp_overruns;      /* blocks that took longer than the budget */
+static uint32_t dsp_budget_cycles;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -89,11 +98,20 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  /* The I-cache is enabled below by CubeMX (System Core > CORTEX_M7 > CPU
+   * ICache). Code runs from flash with 7 wait states, so without it the CPU
+   * spends much of its time waiting for instructions. It only caches code,
+   * never data, so it's safe with the DMA buffers. The D-cache must stay off
+   * unless the DMA buffers are made non-cacheable. */
   /* USER CODE END 1 */
 
   /* MPU Configuration--------------------------------------------------------*/
   MPU_Config();
+
+  /* Enable the CPU Cache */
+
+  /* Enable I-Cache---------------------------------------------------------*/
+  SCB_EnableICache();
 
   /* MCU Configuration--------------------------------------------------------*/
 
@@ -120,6 +138,13 @@ int main(void)
   MX_TIM6_Init();
   MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
+  /* Start the DWT cycle counter used to measure DSP load. */
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->LAR = 0xC5ACCE55;   /* unlock DWT (required on Cortex-M7) */
+  DWT->CYCCNT = 0;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+  dsp_budget_cycles = (SystemCoreClock / OUTPUT_RATE) * BLOCK_SIZE;
+
   /* Output silence (mid-scale) until the first processed block is ready. */
   for (int i = 0; i < DAC_BUF_LEN; i++) {
     dac_buf[i] = DAC_MIDSCALE;
@@ -144,7 +169,8 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	int len = snprintf(uart_msg, sizeof(uart_msg), "ADC: %u\r\n", adc_value);
+	int len = snprintf(uart_msg, sizeof(uart_msg), "ADC: %u  DSP peak: %lu%%  overruns: %lu\r\n",
+	                   adc_value, dsp_load_peak, dsp_overruns);
 	HAL_UART_Transmit(&huart3, (uint8_t*)uart_msg, len, HAL_MAX_DELAY);
 	HAL_Delay(100);
   }
@@ -212,6 +238,8 @@ void SystemClock_Config(void)
  * out: BLOCK_SIZE DAC samples */
 static void process_block(const uint16_t *in, uint16_t *out)
 {
+  uint32_t start = DWT->CYCCNT;
+
   for (int i = 0; i < BLOCK_SIZE; i++) {
     uint32_t sum = 0;
     for (int j = 0; j < OVERSAMPLE_RATIO; j++) {
@@ -226,6 +254,15 @@ static void process_block(const uint16_t *in, uint16_t *out)
     float sample = sample_to_float(avg);
     sample = process_chain(sample);
     out[i] = float_to_sample(sample);
+  }
+
+  uint32_t cycles = DWT->CYCCNT - start;   /* unsigned math handles wraparound */
+  if (cycles > dsp_cycles_peak) {
+    dsp_cycles_peak = cycles;
+    dsp_load_peak = (uint32_t)((uint64_t)cycles * 100 / dsp_budget_cycles);
+  }
+  if (cycles > dsp_budget_cycles) {
+    dsp_overruns++;
   }
 }
 
