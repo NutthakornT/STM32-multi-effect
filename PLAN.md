@@ -26,7 +26,7 @@ There are 4 fixed slots, left to right: **Distortion, Chorus, Delay, Reverb**. E
 
 **Noise gate:** stays in `effects.c` and in the chain, but is **disabled** (`gate_enabled = false`) and not shown in the UI. To be revisited later.
 
-The other effects (fuzz, overdrive, phaser, flanger, tremolo) also stay in `effects.c`, outside the 4-slot chain, for future slot assignment.
+The other effects (fuzz, overdrive, phaser, flanger, tremolo) also stay in `effects.c` and in the chain in pedalboard order, disabled by hardcoded flags and not shown in the UI, for future slot assignment. At `-O2` the disabled effects are compiled out, so they cost no CPU.
 
 ---
 
@@ -43,7 +43,7 @@ The other effects (fuzz, overdrive, phaser, flanger, tremolo) also stay in `effe
 | 5 | SPI5 prescaler /2 gives 54 Mbit/s on MAD_Project's 108 MHz APB2, far above the ILI9341's rating | Prescaler /4 → 27 Mbit/s |
 | 6 | Debug `printf` on every encoder move blocks on UART | Remove |
 | 7 | LCD init waits ~1.5 s (`HAL_Delay(1000)` + 200 + 200 + 120 ms) | Reduce to datasheet minimums (~150 ms total) |
-| 8 | Demo enables ETH, USB OTG and touchscreen pins from the Nucleo template | Don't copy them over |
+| 8 | Demo enables ETH and USB OTG from the Nucleo template | Don't copy them over (the touchscreen pins are kept by choice) |
 
 ### Design issues (from the design doc)
 
@@ -53,6 +53,7 @@ The other effects (fuzz, overdrive, phaser, flanger, tremolo) also stay in `effe
 | 2 | Erasing a flash sector takes hundreds of ms, and the single-bank F767 can't fetch code from flash during the erase; the audio interrupt runs from flash, so saving would cause **audio dropouts** | Dual-bank flash (option byte `nDBANK`), settings stored in bank 2 (read-while-write); rotating save slots so erases are rare |
 | 3 | On/off was going to come from the switches at boot, but buttons have no physical state | Save on/off with the other settings |
 | 4 | Level up to +6 dB can clip the output, but the header only shows input clipping | Add an output clip indicator next to the input one |
+| 5 | With Size as a decay time, long decays pile up energy in the reverb's comb filters, so Size also acts as a volume knob (found while testing Phase 1) | Scale the reverb output by sqrt(1 − g²) relative to Freeverb's typical setting; loudness now varies only ~6 dB across 0.2–10 s |
 
 ---
 
@@ -147,7 +148,7 @@ No clashes with the existing project: audio uses PA3 (ADC), PA4 (DAC), TIM6, TIM
 
 Each phase is testable on its own before the next one starts.
 
-### Phase 1: DSP restructure (no UI yet)
+### Phase 1: DSP restructure (no UI yet) — done, awaiting hardware check
 
 - 4-slot parameter table in real units; per-block coefficient updates; smoothing.
 - Bypass crossfades.

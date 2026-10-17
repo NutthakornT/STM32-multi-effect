@@ -30,6 +30,7 @@
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include "effects.h"
+#include "params.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -148,6 +149,11 @@ int main(void)
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   dsp_budget_cycles = (SystemCoreClock / OUTPUT_RATE) * BLOCK_SIZE;
 
+  /* Load every effect parameter's default and hand it to the DSP before
+   * audio starts, so the first block already uses the right settings. The
+   * DSP also fades the output in over 50 ms, so power-up doesn't pop. */
+  params_init();
+
   /* Output silence (mid-scale) until the first processed block is ready. */
   for (int i = 0; i < DAC_BUF_LEN; i++) {
     dac_buf[i] = DAC_MIDSCALE;
@@ -242,6 +248,7 @@ void SystemClock_Config(void)
 static void process_block(const uint16_t *in, uint16_t *out)
 {
   uint32_t start = DWT->CYCCNT;
+  float samples[BLOCK_SIZE];
 
   for (int i = 0; i < BLOCK_SIZE; i++) {
     uint32_t sum = 0;
@@ -254,9 +261,13 @@ static void process_block(const uint16_t *in, uint16_t *out)
     float avg = (float)sum * (1.0f / OVERSAMPLE_RATIO);
     adc_value = (uint16_t)avg;
 
-    float sample = sample_to_float(avg);
-    sample = process_chain(sample);
-    out[i] = float_to_sample(sample);
+    samples[i] = sample_to_float(avg);
+  }
+
+  effects_process_block(samples, BLOCK_SIZE);
+
+  for (int i = 0; i < BLOCK_SIZE; i++) {
+    out[i] = float_to_sample(samples[i]);
   }
 
   uint32_t cycles = DWT->CYCCNT - start;   /* unsigned math handles wraparound */
