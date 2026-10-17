@@ -21,6 +21,7 @@
 #include "adc.h"
 #include "dac.h"
 #include "dma.h"
+#include "spi.h"
 #include "tim.h"
 #include "usart.h"
 #include "gpio.h"
@@ -137,6 +138,8 @@ int main(void)
   MX_DAC_Init();
   MX_TIM6_Init();
   MX_TIM7_Init();
+  MX_SPI5_Init();
+  MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
   /* Start the DWT cycle counter used to measure DSP load. */
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;

@@ -58,7 +58,7 @@ static float flanger_depth      = 0.8f;
 static float flanger_feedback   = 0.6f;
 static float flanger_mix        = 0.5f;
 
-static bool  chorus_enabled     = true;
+static bool  chorus_enabled     = false;
 static float chorus_rate_hz     = 0.8f;
 static float chorus_depth       = 0.7f;
 static float chorus_mix         = 0.5f;
@@ -67,7 +67,7 @@ static bool  tremolo_enabled    = false;
 static float tremolo_rate_hz    = 5.0f;
 static float tremolo_depth      = 0.6f;
 
-static bool  delay_enabled      = true;
+static bool  delay_enabled      = false;
 static float delay_feedback     = 0.35f;
 static float delay_mix          = 0.5f;
 
