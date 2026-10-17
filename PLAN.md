@@ -44,6 +44,11 @@ The other effects (fuzz, overdrive, phaser, flanger, tremolo) also stay in `effe
 | 6 | Debug `printf` on every encoder move blocks on UART | Remove |
 | 7 | LCD init waits ~1.5 s (`HAL_Delay(1000)` + 200 + 200 + 120 ms) | Reduce to datasheet minimums (~150 ms total) |
 | 8 | Demo enables ETH and USB OTG from the Nucleo template | Don't copy them over (the touchscreen pins are kept by choice) |
+| 9 | `ILI9341_Draw_Colour_Burst()` sized its buffer as `Size` bytes instead of `Size × 2`: odd pixel counts garbled colours (black/white hide it) and wrote 1 byte past a stack buffer (found in Phase 2) | Rewritten with a fixed, even-sized buffer |
+| 10 | `ILI9341_SPI_Init()` re-ran `MX_GPIO_Init()` and `MX_SPI5_Init()`, re-configuring every pin (found in Phase 2) | Removed; CubeMX init is used as-is |
+| 11 | `ILI9341_Fill_Screen()` addressed one row and column past the edge (found in Phase 2) | Uses width − 1 / height − 1 |
+| 12 | Text drawn one pixel at a time, each with its own address window (found in Phase 2) | Each character sent as one burst |
+| 13 | Buttons sampled from SysTick would read unclocked GPIO (all low = "pressed") before `MX_GPIO_Init()` runs (found in Phase 2) | Sampling starts only after `input_init()`, from the real pin level |
 
 ### Design issues (from the design doc)
 
@@ -140,7 +145,7 @@ No clashes with the existing project: audio uses PA3 (ADC), PA4 (DAC), TIM6, TIM
 | `Core/Src/ui.c` | Screen layout, drawing, dirty-region tracking, 30 Hz redraw limit |
 | `Core/Src/input.c` | Encoder reading with acceleration, button debounce |
 | `Core/Src/storage.c` | Flash save/restore, checksum, rotating slots (phase 5) |
-| `Drivers/ILI9341/` | LCD driver from the demo, with the fixes above |
+| `Core/Src/ili9341.c` | LCD driver from the demo (MIT), trimmed and with the fixes above. Kept in `Core/` so no project include paths need changing |
 
 ---
 
@@ -158,10 +163,11 @@ Each phase is testable on its own before the next one starts.
 - Noise gate kept in the chain, disabled.
 - **Check:** DSP peak load with all 4 slots running stays below 70%.
 
-### Phase 2: LCD + UI with one encoder
+### Phase 2: LCD + UI with one encoder — done, awaiting hardware check
 
 - Move the ILI9341 driver and the UI into MAD_Project with the software fixes from section 2.
-- Use the existing TIM3 encoder only, to check the merge before adding hardware.
+- Use the existing TIM3 encoder only, to check the merge before adding hardware. It drives the Reverb slot (always on); the other 3 columns are drawn but not editable yet.
+- The input/output clip indicators (planned for Phase 4) are already in, since they were only a few lines.
 - **Check:** audio stays clean (no overruns) while the screen redraws.
 
 ### Phase 3: 4 encoders + 8 buttons
