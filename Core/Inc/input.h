@@ -31,7 +31,7 @@ int32_t input_encoder_clicks(slot_t slot);
  * register on release, so holding for a long press doesn't also count one. */
 bool input_encoder_pressed(slot_t slot);
 
-/* True once when the push switch has been held for 3 seconds. */
+/* True once when the push switch has been held for 2 seconds. */
 bool input_encoder_long_pressed(slot_t slot);
 
 /* True once per press of the slot's on/off button (registers on press-down,
