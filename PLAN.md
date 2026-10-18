@@ -127,8 +127,8 @@ To be checked against the Nucleo-144 user manual (UM1974) for solder bridges and
 | Encoder 2 (Chorus) | TIM3: PB4 CH1 / PB5 CH2 | Same as the demo |
 | Encoder 3 (Delay) | TIM4: PD12 CH1 / PD13 CH2 | |
 | Encoder 4 (Reverb) | TIM8: PC6 CH1 / PC7 CH2 | |
-| Encoder push switches 1–4 | PF12, PF13, PF14, PF15 | Input, pull-up |
-| On/off buttons 1–4 | PG0, PG1, PE7, PE8 | Input, pull-up |
+| Encoder push switches | Distortion PF13, Chorus PB8, Delay PF14, Reverb PF15 | Input, pull-up (PB8 kept from the demo) |
+| On/off buttons | Slot 1 PE15, Slot 2 PE14, Slot 3 PE12, Slot 4 PE10 | Input, pull-up |
 
 No clashes with the existing project: audio uses PA3 (ADC), PA4 (DAC), TIM6, TIM7, DMA2 Stream0 and DMA1 Stream5; the debug UART uses PD8/PD9.
 
@@ -170,10 +170,27 @@ Each phase is testable on its own before the next one starts.
 - The input/output clip indicators (planned for Phase 4) are already in, since they were only a few lines.
 - **Check:** audio stays clean (no overruns) while the screen redraws.
 
-### Phase 3: 4 encoders + 8 buttons
+### Phase 3: 4 encoders + 8 buttons — done, awaiting hardware check
+
+- On/off buttons register on press-down (instant, like a footswitch) and keep working while the effect menu is open.
+
+- All 4 effects start ON at power-up (until Phase 5 restores the saved state).
+- Parameter paging for effects with more than 3 parameters (up to 8 per effect): the display shows 3 per page, the encoder push moves to the next page after the last visible parameter, and an "n OF m" indicator appears at the bottom of the column. All current effects have 3, so no indicator shows yet.
 
 - Configure TIM1/3/4/8 and the 8 button pins in CubeMX.
 - Per-column selection via encoder pushes; on/off via the external buttons.
+
+### Phase 3b: Assignable slots (effect menu) — done, awaiting hardware check
+
+Scope expansion: any of the 10 effects can be placed in any slot.
+
+- **Menu:** hold a slot's encoder for 3 s → full-screen list of all effects (CURRENT / SWAP SLOT n tags, CANCEL at the bottom). Turn to move (no acceleration), push to choose. Short presses now register on release, so the start of a long press doesn't also change the parameter selection.
+- **One effect per slot:** each effect has one set of buffers (the delay line alone is 192 KB), so choosing an effect that's in another slot swaps the two slots.
+- **Chain order = slot order** (left to right), like a pedalboard; the noise gate still listens to the clean input wherever it's placed.
+- **DSP:** each effect is a module (reset / once-per-block update / per-sample process); slots run whichever module they hold. Phaser's per-sample `expf` moved to block rate. Fuzz, overdrive, noise gate, phaser, flanger and tremolo got real parameters (phaser and flanger have 4, so they use the page indicator).
+- **Swap without pops:** the slot fades to dry (10 ms), the main loop clears the new effect's buffers once the DSP reports the slot idle, then the slot fades back in with the effect's *input* also faded in (so delay-based effects don't start their first echo mid-waveform). Tested on PC with simulated audio running during the swap: ~12 ms per swap, no added clicks.
+- **Settings follow the effect** to its new slot; the slot assignment will be saved in Phase 5.
+- CPU (PC measurement, relative): the heaviest combinations cost within ~2% of the default chain.
 
 ### Phase 4: UI polish
 
