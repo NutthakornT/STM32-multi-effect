@@ -333,7 +333,7 @@ static void handle_toggle(slot_t s)
 }
 
 /* ============================= Effect menu ==============================
- * Hold a slot's encoder for 3 s: a full-screen list of every effect opens.
+ * Hold a slot's encoder for 2 s: a full-screen list of every effect opens.
  * Turn to move, push to choose. Choosing an effect that's in another slot
  * swaps the two; choosing the slot's own effect or CANCEL closes the menu
  * without a change. Audio keeps running the whole time. */

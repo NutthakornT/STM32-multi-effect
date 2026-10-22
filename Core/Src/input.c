@@ -15,25 +15,28 @@
 #define ACCEL_FAST_MS          20U    /* faster than this: x8 */
 #define ACCEL_MEDIUM_MS        50U    /* faster than this: x3 */
 
-/* A push button: active low with pull-up, sampled and debounced in SysTick */
+/* A push button: active low with pull-up, debounced in SysTick (1 kHz).
+ *  - Encoder push switches (long_press = true): short presses count on
+ *    release; holding LONG_PRESS_MS (timed by TIM2) is a long press.
+ *  - On/off buttons (long_press = false): a press counts as soon as it's
+ *    confirmed down. Their pins are EXTI falling-edge interrupts, which wake
+ *    the debounce; while idle they cost nothing in SysTick. */
 typedef struct {
     GPIO_TypeDef *port;
     uint16_t pin;
-    bool long_press;            /* true: short presses count on release, and a
-                                   hold of LONG_PRESS_MS counts as a long press.
-                                   false: presses count as soon as they're down */
+    bool long_press;
 
     /* SysTick only */
     bool raw;
     bool stable;
     uint8_t stable_ms;
-    uint16_t held_ms;
     uint8_t lockout_ms;         /* on/off buttons: time left before another press counts */
+    bool active;                /* on/off buttons: debouncing (woken by EXTI) */
 
-    /* EXTI (toggle buttons) */
-    volatile bool exti_triggered;
+    volatile bool exti_pending; /* set by EXTI: an edge happened, start debouncing */
+    volatile bool long_fired;   /* set by TIM2: this hold already counted as long */
 
-    /* incremented by SysTick/EXTI/TIM2, compared by the main loop */
+    /* incremented by SysTick/TIM2, compared by the main loop */
     volatile uint8_t presses;
     volatile uint8_t long_presses;
     uint8_t presses_seen;
@@ -79,13 +82,77 @@ static button_t toggle_buttons[NUM_SLOTS] = {
  * sampling waits until input_init() has run. */
 static volatile bool ready = false;
 
-/* Long-press timer state (TIM2) */
-static volatile uint8_t lp_slot_active = 0xFF;  /* which slot's encoder btn is held */
-static volatile uint16_t lp_elapsed_ms = 0;     /* ms since press */
+/* Long-press timer (TIM2, one-shot): which slot's encoder button it's
+ * timing. One timer serves the most recently pressed encoder button; holding
+ * two at once is not a supported gesture. */
+#define NO_SLOT 0xFF
+static volatile uint8_t long_press_slot = NO_SLOT;
 
-/* Forward declarations for static helpers used in button_tick */
-static void encoder_button_pressed(slot_t slot);
-static void encoder_button_released(slot_t slot);
+/* ---- Long-press timer (TIM2) ---- */
+
+/* Sets TIM2 up as a one-shot of exactly LONG_PRESS_MS, from the timer's real
+ * input clock. (The CubeMX values assumed a 216 MHz timer clock, but TIM2 is
+ * on APB1 at 108 MHz, so 21600 x 20000 counts took 4 s, not 2 s.) */
+static void long_press_timer_init(void)
+{
+    uint32_t clock = HAL_RCC_GetPCLK1Freq();
+    if ((RCC->CFGR & RCC_CFGR_PPRE1) != RCC_CFGR_PPRE1_DIV1) {
+        clock *= 2;   /* APB1 timers run at twice PCLK1 when APB1 is divided */
+    }
+
+    __HAL_TIM_DISABLE_IT(&htim2, TIM_IT_UPDATE);
+    __HAL_TIM_DISABLE(&htim2);
+    __HAL_TIM_SET_PRESCALER(&htim2, clock / 10000U - 1U);       /* 10 kHz = 0.1 ms per count */
+    __HAL_TIM_SET_AUTORELOAD(&htim2, LONG_PRESS_MS * 10U - 1U);
+    htim2.Instance->CR1 |= TIM_CR1_OPM;                          /* stop by itself after one period */
+    htim2.Instance->EGR = TIM_EGR_UG;                            /* load prescaler/period now */
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);               /* ...without a pending interrupt */
+}
+
+/* Plain register access rather than HAL_TIM_Base_Start_IT/Stop_IT: these run
+ * from SysTick while the TIM2 interrupt can preempt, and the HAL's state
+ * machine (htim->State) isn't safe to use from two interrupt levels. */
+static void long_press_timer_start(slot_t slot)
+{
+    __HAL_TIM_DISABLE_IT(&htim2, TIM_IT_UPDATE);
+    __HAL_TIM_DISABLE(&htim2);
+    long_press_slot = (uint8_t)slot;
+    __HAL_TIM_SET_COUNTER(&htim2, 0);
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+    __HAL_TIM_ENABLE_IT(&htim2, TIM_IT_UPDATE);
+    __HAL_TIM_ENABLE(&htim2);
+}
+
+static void long_press_timer_cancel(slot_t slot)
+{
+    if (long_press_slot != slot) return;   /* timing another button */
+    __HAL_TIM_DISABLE_IT(&htim2, TIM_IT_UPDATE);
+    __HAL_TIM_DISABLE(&htim2);
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+    long_press_slot = NO_SLOT;
+}
+
+/* TIM2 update: the button has been held for LONG_PRESS_MS. Fires while still
+ * held, so the menu opens without waiting for release. */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+    if (htim->Instance == TIM2 && long_press_slot != NO_SLOT) {
+        button_t *b = &encoder_buttons[long_press_slot];
+        b->long_fired = true;   /* so the release isn't also a short press */
+        b->long_presses++;
+        long_press_slot = NO_SLOT;
+    }
+}
+
+/* EXTI (falling edge) on the on/off buttons: wake their debounce */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+    for (uint32_t s = 0; s < NUM_SLOTS; s++) {
+        if (toggle_buttons[s].pin == GPIO_Pin) {
+            toggle_buttons[s].exti_pending = true;
+        }
+    }
+}
 
 /* ---- Buttons ---- */
 
@@ -98,20 +165,24 @@ static void button_init(button_t *b)
 {
     /* Buttons are active low: pressed = pin pulled to GND = reads 0. Without
      * a pull-up the pin floats when released and picks up noise that looks
-     * like random presses, so make sure the internal pull-up is on even if
-     * CubeMX was left at "No pull" (only these button pins are touched). */
-    GPIO_InitTypeDef init = {0};
-    init.Pin = b->pin;
-    init.Mode = GPIO_MODE_INPUT;
-    init.Pull = GPIO_PULLUP;
-    HAL_GPIO_Init(b->port, &init);
-    for (volatile int i = 0; i < 100; i++) { }   /* let the pin settle at its new level */
+     * like random presses. The on/off pins are set up by CubeMX (EXTI with
+     * pull-up); for the encoder push pins make sure the internal pull-up is
+     * on even if CubeMX was left at "No pull". */
+    if (b->long_press) {
+        GPIO_InitTypeDef init = {0};
+        init.Pin = b->pin;
+        init.Mode = GPIO_MODE_INPUT;
+        init.Pull = GPIO_PULLUP;
+        HAL_GPIO_Init(b->port, &init);
+        for (volatile int i = 0; i < 100; i++) { }   /* let the pin settle at its new level */
+    }
 
     /* Start from the real level; a button already held at power-on counts
-     * as held "forever", so neither its release nor its hold fires */
+     * as held "forever", so neither its release nor a long press fires */
     b->raw = b->stable = button_down(b);
-    b->held_ms = b->stable ? LONG_PRESS_MS : 0;
-    b->exti_triggered = false;
+    b->long_fired = b->stable;
+    b->active = b->stable;     /* on/off: keep watching until it's released */
+    b->exti_pending = false;
 }
 
 static void button_tick(button_t *b)
@@ -120,14 +191,17 @@ static void button_tick(button_t *b)
         b->lockout_ms--;
     }
 
-    /* Handle EXTI-triggered press (toggle buttons) */
-    if (b->exti_triggered) {
-        b->exti_triggered = false;
-        if (b->lockout_ms == 0) {
-            b->presses++;
-            b->lockout_ms = TOGGLE_LOCKOUT_MS;
+    /* On/off buttons sleep until an EXTI edge wakes them. An edge alone
+     * isn't a press -- contacts bounce on release too, and those bounces
+     * are falling edges -- so it only starts the same debounce as before.
+     * Edges seen while already debouncing are just part of the bounce. */
+    if (!b->long_press) {
+        bool edge = b->exti_pending;
+        b->exti_pending = false;
+        if (!b->active) {
+            if (!edge) return;
+            b->active = true;
         }
-        return;
     }
 
     /* Accept a new level only after it has held for BUTTON_DEBOUNCE_MS */
@@ -138,26 +212,27 @@ static void button_tick(button_t *b)
     } else if (raw != b->stable && ++b->stable_ms >= BUTTON_DEBOUNCE_MS) {
         b->stable = raw;
         if (raw) {
-            /* Button pressed */
-            b->held_ms = 0;
+            /* Pressed */
             if (b->long_press) {
-                /* Encoder button: start long-press timer */
-                encoder_button_pressed((slot_t)(b - encoder_buttons));
+                b->long_fired = false;
+                long_press_timer_start((slot_t)(b - encoder_buttons));
             } else if (b->lockout_ms == 0) {
-                /* Toggle button (fallback if EXTI missed) */
-                b->presses++;
+                b->presses++;                   /* on/off: react the moment it's down */
                 b->lockout_ms = TOGGLE_LOCKOUT_MS;
             }
         } else {
-            /* Button released */
+            /* Released */
             if (b->long_press) {
-                /* Encoder button: stop long-press timer */
-                encoder_button_released((slot_t)(b - encoder_buttons));
-                if (b->held_ms < LONG_PRESS_MS) {
-                    b->presses++;   /* short press */
+                long_press_timer_cancel((slot_t)(b - encoder_buttons));
+                if (!b->long_fired) {
+                    b->presses++;               /* released before 2 s: short press */
                 }
+            } else {
+                b->active = false;              /* on/off: back to sleep until the next edge */
             }
         }
+    } else if (!b->long_press && raw == b->stable && !raw && b->stable_ms == 0) {
+        b->active = false;   /* woken by a glitch, pin never left "released": back to sleep */
     }
 }
 
@@ -196,6 +271,7 @@ void input_init(void)
         button_init(&encoder_buttons[s]);
         button_init(&toggle_buttons[s]);
     }
+    long_press_timer_init();
     ready = true;
 }
 
@@ -205,57 +281,7 @@ void input_tick_1ms(void)
 
     for (uint32_t s = 0; s < NUM_SLOTS; s++) {
         button_tick(&encoder_buttons[s]);
-        /* toggle buttons handled by EXTI interrupt */
-    }
-}
-
-/* EXTI callback for toggle buttons (PE10, PE12, PE14, PE15) */
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
-{
-    slot_t slot = NUM_SLOTS;
-    
-    switch (GPIO_Pin) {
-        case GPIO_PIN_15: slot = SLOT_1; break;
-        case GPIO_PIN_14: slot = SLOT_2; break;
-        case GPIO_PIN_12: slot = SLOT_3; break;
-        case GPIO_PIN_10: slot = SLOT_4; break;
-        default: return;
-    }
-    
-    if (slot < NUM_SLOTS) {
-        toggle_buttons[slot].exti_triggered = true;
-    }
-}
-
-/* TIM2 callback for encoder long-press (2000ms) */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
-{
-    if (htim->Instance == TIM2) {
-        if (lp_slot_active != 0xFF) {
-            encoder_buttons[lp_slot_active].long_presses++;
-            lp_slot_active = 0xFF;
-            lp_elapsed_ms = 0;
-            HAL_TIM_Base_Stop_IT(&htim2);
-        }
-    }
-}
-
-/* Called when encoder button is pressed (from SysTick polling) to start long-press timer */
-static void encoder_button_pressed(slot_t slot)
-{
-    lp_slot_active = slot;
-    lp_elapsed_ms = 0;
-    __HAL_TIM_SET_COUNTER(&htim2, 0);
-    HAL_TIM_Base_Start_IT(&htim2);
-}
-
-/* Called when encoder button is released (from SysTick polling) to cancel long-press timer */
-static void encoder_button_released(slot_t slot)
-{
-    if (lp_slot_active == slot) {
-        lp_slot_active = 0xFF;
-        lp_elapsed_ms = 0;
-        HAL_TIM_Base_Stop_IT(&htim2);
+        button_tick(&toggle_buttons[s]);   /* returns at once unless EXTI woke it */
     }
 }
 

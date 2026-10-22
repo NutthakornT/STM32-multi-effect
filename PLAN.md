@@ -184,7 +184,7 @@ Each phase is testable on its own before the next one starts.
 
 Scope expansion: any of the 10 effects can be placed in any slot.
 
-- **Menu:** hold a slot's encoder for 3 s → full-screen list of all effects (CURRENT / SWAP SLOT n tags, CANCEL at the bottom). Turn to move (no acceleration), push to choose. Short presses now register on release, so the start of a long press doesn't also change the parameter selection.
+- **Menu:** hold a slot's encoder for 2 s (timed by TIM2) → full-screen list of all effects (CURRENT / SWAP SLOT n tags, CANCEL at the bottom). Turn to move (no acceleration), push to choose. Short presses now register on release, so the start of a long press doesn't also change the parameter selection.
 - **One effect per slot:** each effect has one set of buffers (the delay line alone is 192 KB), so choosing an effect that's in another slot swaps the two slots.
 - **Chain order = slot order** (left to right), like a pedalboard; the noise gate still listens to the clean input wherever it's placed.
 - **DSP:** each effect is a module (reset / once-per-block update / per-sample process); slots run whichever module they hold. Phaser's per-sample `expf` moved to block rate. Fuzz, overdrive, noise gate, phaser, flanger and tremolo got real parameters (phaser and flanger have 4, so they use the page indicator).
