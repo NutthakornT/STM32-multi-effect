@@ -153,7 +153,7 @@ No clashes with the existing project: audio uses PA3 (ADC), PA4 (DAC), TIM6, TIM
 
 Each phase is testable on its own before the next one starts.
 
-### Phase 1: DSP restructure (no UI yet) — done, awaiting hardware check
+### Phase 1: DSP restructure (no UI yet) — done, tested on hardware
 
 - 4-slot parameter table in real units; per-block coefficient updates; smoothing.
 - Bypass crossfades.
@@ -163,14 +163,14 @@ Each phase is testable on its own before the next one starts.
 - Noise gate kept in the chain, disabled.
 - **Check:** DSP peak load with all 4 slots running stays below 70%.
 
-### Phase 2: LCD + UI with one encoder — done, awaiting hardware check
+### Phase 2: LCD + UI with one encoder — done, tested on hardware
 
 - Move the ILI9341 driver and the UI into MAD_Project with the software fixes from section 2.
 - Use the existing TIM3 encoder only, to check the merge before adding hardware. It drives the Reverb slot (always on); the other 3 columns are drawn but not editable yet.
 - The input/output clip indicators (planned for Phase 4) are already in, since they were only a few lines.
 - **Check:** audio stays clean (no overruns) while the screen redraws.
 
-### Phase 3: 4 encoders + 8 buttons — done, awaiting hardware check
+### Phase 3: 4 encoders + 8 buttons — done, tested on hardware
 
 - On/off buttons register on press-down (instant, like a footswitch) and keep working while the effect menu is open.
 
@@ -180,7 +180,7 @@ Each phase is testable on its own before the next one starts.
 - Configure TIM1/3/4/8 and the 8 button pins in CubeMX.
 - Per-column selection via encoder pushes; on/off via the external buttons.
 
-### Phase 3b: Assignable slots (effect menu) — done, awaiting hardware check
+### Phase 3b: Assignable slots (effect menu) — done, tested on hardware
 
 Scope expansion: any of the 10 effects can be placed in any slot.
 
@@ -192,12 +192,21 @@ Scope expansion: any of the 10 effects can be placed in any slot.
 - **Settings follow the effect** to its new slot; the slot assignment will be saved in Phase 5.
 - CPU (PC measurement, relative): the heaviest combinations cost within ~2% of the default chain.
 
-### Phase 4: UI polish
+### Phase 3c: Interrupt-driven buttons — done, tested on hardware
+
+- On/off buttons moved to EXTI (falling edge, EXTI15_10, priority 5). The edge only wakes the 30 ms debounce; a toggle counts once the press is confirmed, so release bounce can't toggle a second time.
+- Encoder long press timed by TIM2 as a 2 s one-shot (priority 6), configured in code from `LONG_PRESS_MS` and the real 108 MHz APB1 timer clock. Bugs fixed on the way: the EXTI flag was never consumed, the CubeMX TIM2 values gave 4 s instead of 2 s, and the release after a long press also counted as a short press (closing the menu immediately).
+
+### Phase 4: UI polish — mostly done
+
+- Done: dirty-region redraws, the 30 Hz redraw limit, faster text, input/output clip indicators.
+- Not done: SPI DMA for the LCD; the "SAVED" tag waits for Phase 5.
+
 
 - Dirty-region redraws, the 30 Hz redraw limit, faster text.
 - Input/output clip indicators and the "SAVED" tag in the header.
 
-### Phase 5: Settings storage + boot
+### Phase 5: Settings storage + boot — not started
 
 - Dual-bank flash, settings in bank 2, rotating slots with a checksum.
 - Auto-save ~2 s after the last change; restore at boot (including on/off).
@@ -210,7 +219,7 @@ Scope expansion: any of the 10 effects can be placed in any slot.
 
 | Item | Status |
 |---|---|
-| Noise gate | In the code, disabled, not in the UI. To be revisited |
-| Pin allocation | Proposal; to be checked against UM1974 before wiring |
+| Noise gate | Resolved: one of the 10 assignable effects (Phase 3b) |
+| Pin allocation | Final; wired on the PCB. Push switches PF13/PB8/PF14/PF15, on/off buttons PE15/PE14/PE12/PE10 (see README) |
 | Input/output level | Hardware trim pot for now; software gain / master volume later (doc Q12) |
 | Future ideas | Unchanged from the design doc (long-press actions, zoom view, presets, tap tempo, etc.) |
