@@ -25,6 +25,7 @@ The project is complete and running on a soldered PCB.
 - ✅ Four rotary encoders (hardware timer encoder mode) with push switches, and four on/off buttons (EXTI interrupts)
 - ✅ DSP load measurement (DWT cycle counter): about 29% peak with all four slots running
 - ✅ Moved from breadboard to a soldered PCB
+- ⚠️ Audible background noise remains on the PCB; gain staging keeps it low (see [Noise](#noise))
 - ⬜ Settings are not saved between power cycles yet (see [Roadmap](#roadmap))
 
 ## How to Use
@@ -335,29 +336,39 @@ Keep the peak under about **70–75%** to leave headroom for the UI and interrup
 
 ## Noise
 
-### Findings (breadboard prototype)
+The output has more noise than is typical for a guitar signal chain, and it is still present on the finished PCB.
 
-The breadboard prototype had more noise than is typical for a guitar signal chain. Missing decoupling capacitors and the guitar's pickups were ruled out. Investigation pointed to three likely sources:
+### Findings
+
+On the breadboard prototype, missing decoupling capacitors and the guitar's pickups were ruled out, and investigation pointed to three likely sources:
 
 1. **The ADC / digital section.** Changing the input stage's gain with the trimmer had no effect on the noise level, so the noise entered *after* the gain stage. The output stage was tested in isolation and was clean, leaving the ADC → MCU → DAC section as the most likely point of entry.
 2. **Bus grounding instead of star grounding.** The circuit shared the breadboard's ground rail; a single-point (star) ground is much less prone to noise.
 3. **Jumper wire and breadboard quality.** Long jumpers and breadboard contacts can pick up and couple noise.
 
-Points 2 and 3 were the reason for moving to a PCB, which the project has now done.
+Points 2 and 3 were the reason for moving to a PCB. **The move did not remove the noise**, so breadboard wiring and contacts were not the main cause. That leaves the ADC → MCU → DAC section (point 1) as the leading suspect.
 
 ### Mitigation
 
-Listed in order of impact:
+Listed in order of impact. Gain staging does most of the work; oversampling adds a small improvement on top.
 
 - **Gain staging.** The input trimmer is set to the highest gain possible without clipping, so the guitar signal is as large as possible relative to the noise when it reaches the ADC. A volume potentiometer after the final DC-blocking capacitor then brings the overall level back down, leaving a much better signal-to-noise ratio. Use the **IN** clip indicator to find the highest clean setting.
-- **6× oversampling** averages out random ADC noise. Verified on hardware: noticeably quieter, though less than gain staging, since averaging doesn't remove hum or buzz in the audio band.
+- **6× oversampling** averages out random ADC noise. Verified on hardware: a small but audible improvement, much less than gain staging, since averaging doesn't remove hum or buzz in the audio band.
 - **Noise Gate** effect (selectable in any slot) mutes the remaining hiss between notes.
+
+### Possible next steps
+
+Not tried yet. These target the ADC / digital section, since the layout change ruled out the wiring:
+
+- **Cleaner analog supply and reference.** On the Nucleo board the ADC and DAC reference (VREF+/VDDA) shares the digital 3.3 V supply, so switching noise from the MCU can ride straight into every conversion. Filtering VDDA or using a separate low-noise reference would test this.
+- **External audio codec.** A dedicated codec over I2S/SAI (typically 16–24-bit, with its own analog supply) instead of the internal 12-bit ADC and DAC. This is the usual fix in commercial digital pedals.
 
 ## Known Limitations
 
 - **Settings are not saved.** Every power-up starts from the defaults. Saving to flash needs dual-bank flash (or external storage): erasing a sector of the single-bank flash the code runs from would stall the audio for hundreds of milliseconds.
 - **Encoder modes differ in CubeMX.** TIM3 is set to "Encoder Mode TI1 and TI2" while TIM1, TIM4 and TIM8 are "TI1". `input.c` assumes 4 counts per click. If knobs 1, 3 and 4 ever feel half as responsive as knob 2, set them to "TI1 and TI2" too.
 - **One long-press timer.** TIM2 times the most recently pressed encoder button; holding two encoders at once opens the menu only for the last one.
+- **Background noise.** Audible noise remains on the PCB; see [Noise](#noise).
 - **Loud settings can clip.** Level up to +6 dB and high phaser/flanger feedback can push the output past full scale. It's clamped safely and the OUT indicator shows it.
 - **Unused configuration:** the touchscreen pins and onboard LEDs are configured but not used.
 
@@ -380,7 +391,7 @@ Listed in order of impact:
 | Phase 2 | ILI9341 LCD UI with one encoder (driver fixed and sped up) |
 | Phase 3 | Four encoders, on/off buttons, parameter paging, assignable slots with the effect menu |
 | Interrupts | On/off buttons on EXTI, long press on TIM2 (2 s), with fixes for debounce, timing and release handling |
-| PCB | Moved from breadboard to a soldered PCB |
+| PCB | Moved from breadboard to a soldered PCB; the noise level did not change |
 
 `PLAN.md` records the detailed merge plan, design decisions and the bugs found along the way.
 
@@ -394,6 +405,7 @@ Listed in order of impact:
 - [x] Assignable slots (effect menu)
 - [x] EXTI and timer interrupts for the buttons
 - [x] Move from breadboard to a PCB
+- [ ] Reduce the remaining noise (filtered analog supply/reference, or an external audio codec; see [Noise](#noise))
 - [ ] Save settings, on/off states and slot layout to flash (dual-bank), with a factory reset (hold slot 1's encoder at power-on)
 - [ ] SPI DMA for the LCD (frees the main loop during redraws)
 - [ ] Move into a proper enclosure
