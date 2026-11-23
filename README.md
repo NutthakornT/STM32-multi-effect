@@ -1,56 +1,254 @@
-# STM32 Guitar Effects Pedal
+# STM32 Guitar Multi-Effect Pedal
 
-A digital guitar effects pedal built on an **STM32F767ZI Nucleo-144** board, developed as a group project for a microcontroller applications course. The overall concept and analog front-end design are inspired by ElectroSmash's open-source [Arduino MEGA Guitar Pedal](https://www.hackster.io/electrosmash/arduino-mega-guitar-pedal-2bc87a) (pedalSHIELD MEGA) — this is a from-scratch STM32 implementation built to understand the underlying analog and digital design, not a direct port.
-
+A digital guitar multi-effect pedal built on an **STM32F767ZI Nucleo-144** board, developed as a group project for a microcontroller applications course. The overall concept and analog front-end design are inspired by ElectroSmash's open-source [Arduino MEGA Guitar Pedal](https://www.hackster.io/electrosmash/arduino-mega-guitar-pedal-2bc87a) (pedalSHIELD MEGA). This is a from-scratch STM32 implementation built to understand the underlying analog and digital design, not a direct port.
 
 ## Overview
 
-Traditional guitar pedals ("stompboxes") are single-purpose and chained together on a pedalboard, each with its own footswitch. Full digital multi-effect units go the opposite direction — any effect can be assigned to any slot and reconfigured at will. This project sits in between: a fixed number of effect **slots**, each running a specific effect assigned at compile time (not user-reconfigurable), controlled with a footswitch (on/off), a pushbutton (cycle through that effect's parameters), and a rotary encoder (adjust the selected parameter). Effects are chained left to right through a single digital signal path.
+Traditional guitar pedals ("stompboxes") are single-purpose and chained together on a pedalboard, each with its own footswitch. Full digital multi-effect units go the other way: any effect in any slot, in any order. This project sits in between, with a pedalboard-like layout and the flexibility to swap effects:
 
-The tradeoff is explicit: you lose the ability to reassign or reorder effects without reflashing, and the number of effects is capped by the number of slots — in exchange for a much simpler, more predictable firmware architecture than a true multi-effect processor.
+- **4 effect slots**, chained left to right, like four pedals on a board.
+- **10 effects** to choose from: distortion, chorus, delay, reverb, fuzz, overdrive, noise gate, phaser, flanger and tremolo. Any effect can go in any slot.
+- **Per slot:** a rotary encoder to adjust the selected parameter, the encoder's push switch to step through parameters (or hold it to change the slot's effect), and a separate on/off button.
+- **A 320×240 colour LCD** shows all four slots, their settings, and input/output clip indicators.
 
-## Current Status
+Audio runs entirely in interrupts at the highest priority, so the display and controls can never cause a glitch in the sound.
 
-The core analog-to-digital-to-analog signal path is built, debugged, and verified working:
+## Status
 
-- ✅ Analog input conditioning circuit (coupling, biasing, gain stage, anti-alias filtering) built and validated with a multimeter
-- ✅ ADC sampling via DMA, verified over serial (Tera Term) and with STM32CubeMonitor
-- ✅ Internal DAC output verified with a generated test tone
-- ✅ Full live passthrough: guitar in → ADC → DAC → analog output stage → amp, with a clean, unprocessed guitar tone confirmed by ear
-- ✅ ADC and DAC both hardware-timed by timers (TIM6 / TIM7) rather than free-running
-- ✅ Ten effects implemented and tested on hardware in `effects.c`: fuzz, overdrive, distortion, noise gate, phaser, flanger, chorus, tremolo, delay and reverb (see [Effects](#effects); parameters hardcoded for now)
-- ✅ 6× oversampling (288 kHz ADC, averaged down to 48 kHz output) with block-based DMA processing — verified on hardware, with an audible reduction in noise
-- ⬜ Multi-slot UI (footswitches, parameter-cycle buttons, rotary encoders) — not yet implemented
-- ⬜ LCD display for showing the active effect/parameter/value — not yet implemented
-- 🔄 Noise reduction — audible noise is reduced with gain staging and oversampling; the remaining causes are expected to be fixed by moving to a PCB (see [Known Issues](#known-issues))
+The project is complete and running on a soldered PCB.
+
+- ✅ Analog input conditioning and output stages (gain stage, anti-alias and reconstruction filters, output volume)
+- ✅ Hardware-timed audio: ADC at 288 kHz (6× oversampled), DAC at 48 kHz, double-buffered DMA, about 1.3 ms latency
+- ✅ Ten effects with real-unit parameters (dB, Hz, ms, %, s), smoothed so changes never click
+- ✅ Four assignable slots: hold an encoder for 2 s to choose any effect for that slot; effects swap between slots without pops
+- ✅ ILI9341 LCD user interface: four effect columns, parameter paging, clip indicators, full-screen effect menu
+- ✅ Four rotary encoders (hardware timer encoder mode) with push switches, and four on/off buttons (EXTI interrupts)
+- ✅ DSP load measurement (DWT cycle counter): about 29% peak with all four slots running
+- ✅ Moved from breadboard to a soldered PCB
+- ⚠️ Audible background noise remains on the PCB; gain staging keeps it low (see [Noise](#noise))
+- ⬜ Settings are not saved between power cycles yet (see [Roadmap](#roadmap))
+
+## How to Use
+
+| Control | Action |
+|---|---|
+| Turn a slot's encoder | Change the highlighted parameter. Turning faster moves in bigger steps |
+| Short press the encoder | Highlight the next parameter. Effects with more than 3 parameters show "1 OF 2" and move to the next page |
+| Hold the encoder for 2 s | Open the effect menu for that slot. Turn to choose, press to confirm. Choosing an effect that is already in another slot swaps the two slots. CANCEL (or choosing the current effect) leaves without a change |
+| Press a slot's on/off button | Switch that slot on or off (10 ms crossfade, no pop). Works even while the menu is open |
+
+At power-up the slots hold **Distortion, Chorus, Delay and Reverb**, all switched on, with default settings. Each effect keeps its own settings when moved to another slot; on/off belongs to the slot.
+
+The **IN** and **OUT** boxes in the screen header light red for 300 ms whenever the input or output clips. Use IN to set the input gain trimmer, OUT to spot settings that are too loud.
 
 ## Hardware
 
-**Board:** STM32F767ZI Nucleo-144
+**Board:** STM32F767ZI Nucleo-144 (Cortex-M7, 216 MHz, 2 MB flash, 512 KB RAM)
+
+**Display:** ILI9341 320×240 colour LCD over SPI
+
+**Controls:** 4 EC11-style rotary encoders with push switches, 4 push buttons (on/off)
 
 ### Pin Usage
 
+All buttons are active low (pressed = connected to GND) with internal pull-ups. A printable version of these tables is in [`Pin_Assignments.pdf`](Pin_Assignments.pdf).
+
+**Audio**
+
 | Pin | Function | Purpose |
 |---|---|---|
-| PA3 | ADC1_IN3 | Guitar signal input, from the analog conditioning circuit |
-| PA4 | DAC_OUT1 | Audio output, into the output filter/buffer stage |
-| PB0 | GPIO Output (LD1) | Onboard LED — debug/test use only |
-| PB7 | GPIO Output (LD2) | Onboard LED — debug/test use only |
-| PB14 | GPIO Output (LD3) | Onboard LED — debug/test use only |
-| PD8 | USART3_TX | ST-Link Virtual COM Port — debug output to Tera Term |
-| PD9 | USART3_RX | ST-Link Virtual COM Port |
+| PA3 | ADC1_IN3 | Guitar input, from the analog input stage |
+| PA4 | DAC_OUT1 | Audio output, into the analog output stage |
 
-*(Note: TX/RX above have been corrected from the original notes — PD8 is USART3's TX pin and PD9 is its RX pin on this board's default configuration.)*
+**LCD (SPI5)**
+
+| Pin | Function | Purpose |
+|---|---|---|
+| PF7 | SPI5_SCK | 27 Mbit/s |
+| PF8 | SPI5_MISO | |
+| PF9 | SPI5_MOSI | |
+| PC8 | GPIO output | CS (chip select) |
+| PC9 | GPIO output | DC (data/command) |
+| PC10 | GPIO output | RST (reset) |
+
+**Encoders and buttons** (slots left to right)
+
+| Slot | Encoder timer | CLK / A | DT / B | Push switch | On/off button |
+|---|---|---|---|---|---|
+| 1 | TIM1 | PE9 | PE11 | PF13 | PE15 |
+| 2 | TIM3 | PB4 | PB5 | PB8 | PE14 |
+| 3 | TIM4 | PD12 | PD13 | PF14 | PE12 |
+| 4 | TIM8 | PC6 | PC7 | PF15 | PE10 |
+
+Encoder modules are powered from 3V3, not 5V, so their pull-up resistors can't put 5 V on the STM32 inputs.
+
+**Debug and unused**
+
+| Pin | Function | Purpose |
+|---|---|---|
+| PD8 / PD9 | USART3_TX / RX | ST-Link virtual COM port, 115200 baud (debug output) |
+| PA13 / PA14 | SWDIO / SWCLK | Programming and debugging |
+| PB0, PB7, PB14 | GPIO output | Onboard LEDs LD1–LD3; configured, not used |
+| PE2–PE6 | GPIO | Touchscreen pins (T_IRQ, T_CLK, T_MISO, T_MOSI, T_CS); configured, not used |
 
 ### Analog Front End
 
-**Input stage:** guitar signal → AC coupling capacitor → resistor bias network (sets the DC operating point for a single-supply op-amp) → RC low-pass filter (~5kHz corner, tames harshness ahead of sampling) → non-inverting gain stage built around a TL972 op-amp, with a trimmer potentiometer for adjustable gain and a small compensation capacitor for stability → final RC low-pass filter immediately before the ADC pin.
+**Input stage:** guitar signal → AC coupling capacitor → resistor bias network (sets the DC operating point for a single-supply op-amp) → RC low-pass filter (~5 kHz corner, tames harshness ahead of sampling) → non-inverting gain stage built around a TL972 op-amp, with a trimmer potentiometer for adjustable gain and a small compensation capacitor for stability → final RC low-pass filter immediately before the ADC pin.
 
-**Output stage:** DAC output → series resistor into a two-pole active (Sallen-Key) low-pass filter, smoothing the DAC's zero-order-hold steps into a clean analog waveform → unity-gain op-amp buffer → DC-blocking capacitor → volume potentiometer → output jack. This reuses the filter/buffer design from the reference project's PWM-based output stage, with the dual-PWM summing network removed since the STM32's internal DAC doesn't need it. The volume potentiometer is part of the gain-staging approach described in [Known Issues](#known-issues).
+**Output stage:** DAC output → series resistor into a two-pole active (Sallen-Key) low-pass filter, smoothing the DAC's zero-order-hold steps into a clean analog waveform → unity-gain op-amp buffer → DC-blocking capacitor → volume potentiometer → output jack. This reuses the filter/buffer design from the reference project's PWM-based output stage, with the dual-PWM summing network removed since the STM32's internal DAC doesn't need it. The volume potentiometer is part of the gain-staging approach described in [Noise](#noise).
+
+## Firmware Architecture
+
+### Source files
+
+| File | What it does | Runs in |
+|---|---|---|
+| `main.c` | Start-up, audio buffers, `process_block()` (6× averaging, calls the effect chain), DSP load meter, UART debug line | Start-up, audio interrupt, main loop |
+| `effects.c` / `.h` | The 10 effects, the 4-slot chain, parameter smoothing, on/off crossfades, effect swapping | Audio interrupt (swaps start from the main loop) |
+| `params.c` / `.h` | Parameter table (names, units, ranges, curves, defaults), 0–100 knob steps, slot assignment | Main loop |
+| `input.c` / `.h` | Encoders, push switches, on/off buttons, debouncing, long-press timer, EXTI/TIM2 callbacks | SysTick, EXTI, TIM2 interrupts, main loop |
+| `ui.c` / `.h` | Screen layout, drawing, number formatting, effect menu, clip indicators | Main loop |
+| `ili9341.c` / `.h`, `5x5_font.h` | LCD driver: SPI commands, rectangles, text | Main loop |
+| `stm32f7xx_it.c` | Interrupt handlers (CubeMX); SysTick calls `input_tick_1ms()` | Interrupts |
+| `tim.c`, `adc.c`, `dac.c`, `dma.c`, `gpio.c`, `spi.c`, `usart.c` | Peripheral setup generated by CubeMX from `MAD_Project.ioc` | Start-up |
+
+Hand-written code in CubeMX-generated files sits inside `/* USER CODE BEGIN */ ... /* USER CODE END */` blocks, so regenerating from the `.ioc` keeps it.
+
+### Interrupts
+
+Lower number = higher priority. Audio can interrupt everything else; the main loop (display) runs only when no interrupt needs the CPU.
+
+| Interrupt | Priority | ISR → callback | What it does |
+|---|---|---|---|
+| DMA2 Stream0 (ADC DMA) | 0 | `DMA2_Stream0_IRQHandler` → `HAL_ADC_ConvHalfCpltCallback` / `HAL_ADC_ConvCpltCallback` (`main.c`) | Half of the ADC buffer is full: run `process_block()` |
+| DMA1 Stream5 (DAC DMA) | 0 | `DMA1_Stream5_IRQHandler` | Enabled by CubeMX; no callback is used |
+| EXTI15_10 (PE10/12/14/15) | 5 | `EXTI15_10_IRQHandler` → `HAL_GPIO_EXTI_Callback` (`input.c`) | Falling edge on an on/off button: wakes its debounce |
+| TIM2 | 6 | `TIM2_IRQHandler` → `HAL_TIM_PeriodElapsedCallback` (`input.c`) | Encoder button held for 2 s: long press |
+| SysTick (1 kHz) | 15 | `SysTick_Handler` → `input_tick_1ms()` (`input.c`) | HAL millisecond tick and button debouncing |
+
+The main loop and the interrupts share data without locks: the main loop writes 32-bit target values (atomic on the Cortex-M7) that the audio code reads once per block, and button interrupts only increment counters that the main loop compares against its own copy.
+
+### Start-up sequence
+
+1. MPU and instruction cache, HAL, 216 MHz clock, CubeMX peripheral init.
+2. Start the DWT cycle counter (DSP load budget: 216 MHz / 48 kHz × 32 = 144,000 cycles per block).
+3. `params_init()`: default settings for all 10 effects, default slot layout, all slots on.
+4. `ui_init()`: LCD reset (~250 ms) and full screen draw.
+5. `input_init()`: start the encoder timers, read button levels, set up TIM2 as the long-press timer.
+6. Fill the DAC buffer with mid-scale (silence), start ADC and DAC DMA, then zero and start TIM7 and TIM6 back to back.
+7. Main loop: `ui_task()` as often as possible, and a UART debug line every 500 ms.
+
+The first audio block fades in over 50 ms, so power-up doesn't pop.
+
+## Audio Signal Flow
+
+1. TIM6 triggers ADC1 at 288 kHz. DMA writes each conversion into a circular `adc_buf` of two halves, 32 × 6 = 192 raw samples each.
+2. Each time a half fills, `HAL_ADC_ConvHalfCpltCallback()` / `HAL_ADC_ConvCpltCallback()` calls `process_block()`.
+3. `process_block()` averages every 6 raw samples into one 48 kHz sample (keeping the fractional part for the extra resolution), converts to floats in −1.0 to +1.0, runs `effects_process_block()` over the 32 samples, and writes the result into the matching half of a circular `dac_buf` (2 × 32 samples), clamped to the 12-bit range.
+4. TIM7 triggers the DAC at 48 kHz, and DMA feeds it from `dac_buf`.
+
+Both timers are zeroed and started back to back, so they stay phase-locked at exactly 6:1. When the ADC finishes filling one half, the DAC has just moved on to the other half of its buffer, which leaves a full block period (~0.67 ms) to process the half just filled.
+
+- **Latency:** about 2 blocks ≈ 1.3 ms. `BLOCK_SIZE` in `main.c` trades latency against how often the interrupt fires.
+- **Filtering:** the 6-sample average reduces random ADC noise by about √6 (≈ 8 dB) and acts as a mild low-pass (about −3.8 dB at 24 kHz). It does not remove hum or buzz already in the audio band.
+- **UART debug line** (every 500 ms): the latest averaged ADC value, peak DSP load and overrun count, for example `ADC: 2048  DSP peak: 29%  overruns: 0`.
+
+## Effect Chain
+
+### Slots and effect modules
+
+Each effect is a module of three functions, and each slot runs whichever module it holds:
+
+| Function | When | Job |
+|---|---|---|
+| `reset()` | Main loop, only while the effect isn't running | Clear its buffers (the delay line alone is 192 KB) |
+| `update()` | Once per 32-sample block | Turn smoothed parameters into coefficients; all `powf`/`expf` maths lives here |
+| `process()` | Once per sample | Produce one output sample, as cheaply as possible |
+
+For every sample, each of the four slots crossfades between its input and its effect's output: `x += mix * (wet - x)`, where `mix` ramps between 0 (off) and 1 (on) over 10 ms. Switched-off effects keep running, so CPU load doesn't depend on what's on, and a delay or reverb switched back on still has its tail.
+
+### Smoothing
+
+- **Parameter smoothing:** once per block, every parameter moves toward the target the UI set, with a 20 ms time constant (200 ms for delay time, so turning Time glides the echoes like a tape delay).
+- **Ramps:** gains, mixes and crossfades change a little every sample across the block, so nothing jumps between two samples (no clicks or "zipper" noise). Each ramp starts exactly where the previous one was meant to end, so rounding errors can't build up.
+
+### Swapping effects
+
+`effects_assign()` changes a slot's effect without pops or race conditions:
+
+1. The main loop asks the audio code to fade the slot to dry (10 ms).
+2. The audio code marks the slot idle and stops running its effect.
+3. The main loop clears the new effect's buffers, assigns it, and lets it start directly at its saved settings.
+4. The slot fades back in, and the new effect's *input* fades in too, so a freshly cleared delay, chorus or flanger doesn't start its first echo mid-waveform.
+
+A swap takes about 12 ms. Each effect has one set of buffers, so an effect can be in only one slot; choosing an effect that is in another slot swaps the two slots.
+
+### The ten effects
+
+Parameters marked *exp* use an exponential knob curve (equal ratios per step), which suits Hz and time values because ears hear ratios.
+
+| Effect | How it works | Parameters (range, default) |
+|---|---|---|
+| **Distortion** | 100 Hz high-pass (keeps heavy gain tight) → gain → smooth clipping with a rational tanh approximation → one-pole tone low-pass → level | Gain 0–40 dB (30) · Tone 500 Hz–8 kHz exp (2 kHz) · Level −20…+6 dB (−6) |
+| **Chorus** | A copy delayed 10 ms ± depth, swept by a triangle LFO, read with linear interpolation, crossfaded with the dry signal | Rate 0.3–8 Hz exp (0.8) · Depth 0.1–5 ms (3.5) · Mix 0–100% (50) |
+| **Delay** | 2 s circular buffer of 16-bit samples (192 KB); echo read with interpolation; input + feedback × echo written back; output = dry + mix × echo | Time 10–2000 ms exp (≈300) · Feedback 0–95% (35) · Mix 0–100% (50) |
+| **Reverb** | Freeverb: 8 parallel damped comb filters (25–37 ms) into 4 series allpass filters. Size is the decay time: each comb's feedback is `10^(−3L / (fs·T))`, and the output is scaled by `√(1−g²)` so Size changes length, not loudness | Size 0.2–10 s exp (2) · Damping 0–100% (50) · Mix 0–100% (30) |
+| **Fuzz** | Very high gain into an asymmetric clipper (positive side hard, negative side softer and lower), like mismatched transistors; a ~40 Hz DC blocker recentres the signal | Gain 20–50 dB (38) · Level −20…+6 dB (−6) |
+| **Overdrive** | Gain into a cubic soft clipper `x − x³/3` for a warm, amp-like breakup | Drive 0–24 dB (12) · Level −20…+6 dB (0) |
+| **Noise Gate** | Listens to the *clean* input wherever it sits in the chain. Opens above the threshold, closes below half of it after a 50 ms hold (no flutter on fading notes); opens in ~1 ms, fades closed over the release time | Threshold −70…−20 dB (−30) · Release 10–500 ms exp (100) |
+| **Phaser** | 4 first-order allpass filters swept 200 Hz–2 kHz by a sine LFO, with feedback, mixed with the dry signal. The coefficient (needs `expf`) is computed per block and ramped across it | Rate 0.05–5 Hz exp (0.5) · Depth 0–100% (100) · Feedback 0–90% (50) · Mix 0–100% (50) |
+| **Flanger** | A 0.3–5 ms delay swept by a triangle LFO, with feedback (negative = hollower), mixed with the dry signal for the "jet plane" sweep | Rate 0.05–2 Hz exp (0.25) · Depth 0–100% (80) · Feedback −90…+90% (+60) · Mix 0–100% (50) |
+| **Tremolo** | Volume modulated by a sine LFO: `gain = 1 − depth × (0.5 + 0.5·sine)` | Rate 1–15 Hz exp (5) · Depth 0–100% (60) |
+
+The LFOs use a parabolic sine approximation (within ~0.1% of `sinf()`) to keep per-sample cost low.
+
+### Adding a parameter
+
+1. Add its entry to the effect in `effect_defs[]` (`params.c`) and raise `param_count` (up to 8).
+2. Add its index to that effect's enum in `effects.h`.
+3. Use it in the effect's `update()` in `effects.c`.
+
+The display picks it up automatically, including page "1 OF 2" when there are more than 3.
+
+## User Interface
+
+### Screen layout (320×240)
+
+| Area | Contents |
+|---|---|
+| Header (top 24 px) | IN and OUT clip indicators |
+| 4 columns, 80 px each | One per slot: effect name (in its own colour, grey when off), ON/OFF, then 3 parameter blocks |
+| Parameter block | Label, large value with unit, 64 px bar. The selected parameter has a coloured marker |
+| Bottom of column | "1 OF 2" page indicator, only for effects with more than 3 parameters |
+
+### How the UI works
+
+- **Input every pass, drawing at most 30 times a second.** Changes set dirty flags; `redraw_dirty()` redraws only what changed, so a fast encoder spin becomes a few redraws instead of dozens.
+- **No flicker:** text is drawn over the old text with its own background, and only the leftover strip is cleared.
+- **Number formatting by hand** (newlib-nano has no `%f`): about 3 significant digits, Hz → kHz above 1000, whole percentages, at most one decimal for dB, and decimals dropped until value and unit fit the 80 px column.
+- **Effect menu:** full-screen list of the 10 effects plus CANCEL, tagged CURRENT / SWAP SLOT n. Other encoders are ignored while it's open; on/off buttons still work. Audio keeps running.
+
+### Input handling
+
+- **Encoders** count in hardware (timer encoder mode, input filter 8), so no turn is ever missed. 4 counts = 1 click. Acceleration: 1 step per click when slow (≥ 50 ms per click), 3 when medium, 8 when fast (< 20 ms). The menu uses raw clicks with no acceleration.
+- **Debouncing:** a button's level must hold for 30 ms before it counts.
+- **Encoder push switches** are debounced in SysTick. A short press counts on release, so the start of a long hold doesn't also move the selection.
+- **Long press:** TIM2 runs as a one-shot timer of exactly 2.000 s (10 kHz count, 20,000 counts), configured in code from `LONG_PRESS_MS` and the real 108 MHz timer clock. When it fires, the release that follows is not also counted as a short press. TIM2 is started and stopped with direct register access, because the HAL's `Start_IT`/`Stop_IT` state isn't safe across two interrupt levels.
+- **On/off buttons** are EXTI falling-edge interrupts. An edge only wakes the debounce; a toggle counts once the press is confirmed, followed by a 150 ms lockout. This stops release bounce (also falling edges) from toggling an effect a second time.
+
+### LCD driver (`ili9341.c`)
+
+Based on Matej Artnak's MIT-licensed ILI9341 STM32 driver, trimmed to what the UI needs. Drawing sets an address window (`0x2A`, `0x2B`, `0x2C`) and streams RGB565 pixels over SPI5 at 27 Mbit/s; each text character is sent as one window, roughly 10× faster than per-pixel drawing. Start-up takes about 250 ms. Bugs fixed compared with the original demo driver:
+
+- The colour-burst buffer was half the needed size: odd pixel counts gave garbled colours and a 1-byte stack overrun.
+- Its init re-ran `MX_GPIO_Init()` and `MX_SPI5_Init()`, reconfiguring every pin.
+- Fill-screen addressed one row and column past the edge.
+- 1 ms SPI timeouts failed whenever the audio interrupt paused a transfer (now 100 ms).
+- About 1.5 s of start-up delays, cut to the datasheet values.
 
 ## Firmware / CubeMX Configuration
 
-**System Clock:** 216 MHz
+**System clock:** 216 MHz from HSI through the PLL. APB1 = 54 MHz (timers 108 MHz), APB2 = 108 MHz (timers 216 MHz).
 
 **CORTEX_M7:**
 - CPU ICache: Enabled (required for real-time headroom, see [Performance](#performance-and-the-crackling-fix))
@@ -59,20 +257,12 @@ The core analog-to-digital-to-analog signal path is built, debugged, and verifie
 **Build:** the Debug configuration uses `-O0` for everything except `Core/Src/effects.c`, which has a per-file override to `-O2`. To change it, right-click the file → Properties → C/C++ Build → Settings → MCU GCC Compiler → Optimization.
 
 **ADC1:**
-- Clock Prescaler: PCLK2 divided by 4
-- Resolution: 12-bit (15 cycles)
-- External Trigger Source: TIM6 Trigger Out event (Update Event)
-- Trigger Edge: Rising edge
-- Continuous Conversion Mode: Disabled (each conversion is started by a TIM6 trigger)
-- DMA Continuous Requests: Enabled
-- Rank 1 — Channel: 3, Sampling Time: 56 cycles
-- Conversion time: (56 + 12) cycles at 27 MHz ≈ 2.5 µs, inside the 3.47 µs trigger period at 288 kHz. Raising the sampling time to 84 cycles or more would make the ADC overrun at this rate.
-- NVIC: DMA2 Stream0 global interrupt enabled
+- Clock prescaler: PCLK2 / 4 (27 MHz), 12-bit
+- External trigger: TIM6 TRGO (update event), rising edge; continuous conversion disabled
+- DMA continuous requests: enabled
+- Rank 1: channel 3, sampling time 56 cycles. Conversion time (56 + 12) cycles at 27 MHz ≈ 2.5 µs, inside the 3.47 µs trigger period. Raising the sampling time to 84 cycles or more would make the ADC overrun at 288 kHz.
 
-**DAC1:**
-- Output Buffer: Enabled
-- Trigger: TIM7 Trigger Out event — each TIM7 update latches the next sample to the output and requests the following one from DMA
-- NVIC: DMA1 Stream5 global interrupt enabled
+**DAC1:** output buffer enabled, trigger TIM7 TRGO.
 
 **DMA:**
 
@@ -82,71 +272,24 @@ The core analog-to-digital-to-analog signal path is built, debugged, and verifie
 | Direction | Peripheral → memory | Memory → peripheral |
 | Mode | Circular | Circular |
 | Data width | Half-word | Half-word |
-| Memory increment | Enabled | Enabled |
+| NVIC priority | 0 | 0 |
 
-**Timers** (APB1 timer clock = 108 MHz, prescaler 0 on both):
+**Timers:**
 
-| Timer | Period (ARR) | Rate | Role |
-|---|---|---|---|
-| TIM6 | 374 | 108 MHz / 375 = **288 kHz** | ADC trigger (6× oversampled input) |
-| TIM7 | 2249 | 108 MHz / 2250 = **48 kHz** | DAC trigger (output sample rate) |
-
-Both use TRGO = Update Event. The 2250 / 375 = 6 ratio must match `OVERSAMPLE_RATIO` in `main.c`; change them together.
-
-### Signal Flow (current firmware)
-
-1. TIM6 triggers ADC1 at 288 kHz. DMA writes each conversion into a circular `adc_buf` holding two halves of 32 × 6 = 192 raw samples.
-2. Each time a half fills, `HAL_ADC_ConvHalfCpltCallback()` / `HAL_ADC_ConvCpltCallback()` calls `process_block()`.
-3. `process_block()` averages every 6 raw samples into one 48 kHz sample (keeping the fractional part for the extra resolution), runs it through `process_chain()` (the effect chain, see [Effects](#effects)), and writes the result into the matching half of a circular `dac_buf` (2 × 32 samples).
-4. TIM7 triggers the DAC at 48 kHz, and DMA feeds it from `dac_buf`.
-
-Both timers are zeroed and started back-to-back, so they stay phase-locked at exactly 6:1. When the ADC finishes filling one half, the DAC has just moved on to reading the other half of its buffer, which leaves a full block period (~0.67 ms) to process the half just filled. The DAC buffer starts at mid-scale (2048), so output is silent until the first block is ready.
-
-- **Latency:** about 2 blocks ≈ 1.3 ms. `BLOCK_SIZE` in `main.c` trades latency against how often the interrupt fires.
-- **Filtering:** the 6-sample average reduces random (white) ADC noise and acts as a mild low-pass (about −3.8 dB at 24 kHz). It does not remove hum or buzz already present in the audio band.
-- **D-cache:** the Cortex-M7 data cache is currently disabled, which this DMA design relies on. If the cache is enabled later, the DMA buffers must be placed in non-cacheable memory (via the MPU) or have cache maintenance applied.
-
-The UART main loop prints a debug line every 100 ms: `adc_value` (the most recent averaged input sample), the peak DSP load and the overrun count, for example `ADC: 2048  DSP peak: 19%  overruns: 0`.
-
-## Effects
-
-All effects live in `Core/Src/effects.c` and work on normalized float samples (−1.0 to +1.0) at 48 kHz. `process_chain()` runs every enabled effect once per sample, in this fixed order:
-
-```
-fuzz → overdrive → distortion → noise gate → phaser → flanger → chorus → tremolo → delay → reverb
-```
-
-This follows the usual pedalboard order:
-
-- **Gain effects first**, so they distort the clean guitar rather than echoes or modulated sound.
-- **Noise gate right after the gain effects**, to cut the hiss they amplify. It decides when to open by listening to the *clean* input, because after distortion a fading note and the noise floor sound about equally loud.
-- **Modulation in the middle.**
-- **Delay and reverb last**, so their tails aren't distorted, cut off by the gate, or chopped up by the tremolo.
-
-| Effect | How it works | Parameters |
+| Timer | Mode / setting | Role |
 |---|---|---|
-| Fuzz | Very high gain into an asymmetric clipper (positive side clips hard, negative side softer), producing a buzzy, near-square wave like a vintage transistor fuzz. A ~40 Hz highpass removes the DC offset the asymmetry creates. | gain (20–200), level |
-| Overdrive | Gain into a cubic soft clipper for a smooth, amp-like breakup. | drive (1–8), level |
-| Distortion | Cuts bass below ~100 Hz to keep heavy gain tight, then smooth (tanh-style) clipping, then a one-pole tone filter (800 Hz–6 kHz). | gain (10–100), tone (0–1), level |
-| Noise gate | Peak envelope follower on the clean input. Opens above the threshold and closes below half of it after a 50 ms hold, so it doesn't flutter on a fading note. Gain fades in over ~1 ms and out over the release time, so there are no clicks. | threshold (linear, 0.03 ≈ −30 dBFS), release (ms) |
-| Phaser | Four first-order allpass filters swept exponentially from 200 Hz to 2 kHz by a sine LFO, with feedback, mixed with the dry signal to create moving notches. | rate, depth, feedback (0–0.9), mix |
-| Flanger | A very short delay (0.3–5 ms) swept by a triangle LFO, with feedback, for the "jet plane" sweep. Negative feedback gives a hollower sound. | rate, depth, feedback (−0.9–0.9), mix |
-| Chorus | A 10–20 ms delay swept by a triangle LFO and mixed with the dry signal, for a shimmering, doubled sound. | rate, depth, mix |
-| Tremolo | Volume modulated by a sine LFO. | rate (2–10 Hz), depth (0–1) |
-| Delay | 300 ms feedback echo. | feedback (0–0.85), mix |
-| Reverb | Freeverb-style: 8 parallel damped comb filters into 4 series allpass filters, with delay lengths scaled to 48 kHz. | size, damp, mix (all 0–1) |
+| TIM6 | Period 374 → 108 MHz / 375 = **288 kHz**, TRGO update | ADC trigger |
+| TIM7 | Period 2249 → 108 MHz / 2250 = **48 kHz**, TRGO update | DAC trigger |
+| TIM1, TIM3, TIM4, TIM8 | Encoder mode, input filter 8 | Rotary encoders, slots 1–4 |
+| TIM2 | Internal clock, update interrupt (priority 6). Prescaler and period are overwritten in `input.c` | 2 s long-press one-shot |
 
-### Configuring effects
+The TIM6/TIM7 ratio (6) must match `OVERSAMPLE_RATIO` in `main.c`.
 
-Until the UI is built, each effect has an `*_enabled` flag and its parameters in the "Editable parameters" block at the top of `effects.c`. Change them there and reflash. Because `effects.c` is compiled at `-O2`, editing these values live in the debugger may have no effect: nothing in the code writes to them yet, so the compiler is free to treat them as fixed numbers. They will be marked `volatile` when the encoder UI is added (see [Performance](#performance-and-the-crackling-fix)).
+**SPI5:** full-duplex master, 8-bit, prescaler /4 (27 Mbit/s).
 
-### Implementation notes
+**GPIO:** PC8/PC9/PC10 outputs (LCD CS/DC/RST); PE10/PE12/PE14/PE15 EXTI falling edge with pull-up (EXTI15_10, priority 5); PB8/PF13/PF14/PF15 inputs with pull-up.
 
-- **Swept delays:** the chorus and flanger read their delay buffers with linear interpolation between neighbouring samples, so the sweep is smooth rather than "zippery".
-- **Cheap maths:** the LFOs use a parabolic sine approximation and the distortion uses a rational tanh approximation instead of `sinf()`/`tanhf()`, to keep per-sample CPU cost low.
-- **Memory:** effect buffers take about 115 KB of the 512 KB of RAM, mostly the delay (~56 KB) and the reverb (~55 KB).
-- **Levels:** the phaser and flanger resonate at high feedback, boosting some frequencies (up to ~4× at feedback 0.9). With many effects stacked the output can exceed full scale. `float_to_sample()` clamps it, which is heard as clipping, so lower the mix, level or output volume pot if needed.
-- **CPU:** there are about 4,500 CPU cycles available per output sample. See [Performance](#performance-and-the-crackling-fix) for how load is measured and kept low.
+**USART3:** 115200 baud, ST-Link virtual COM port.
 
 ## Performance and the Crackling Fix
 
@@ -156,18 +299,18 @@ Every effect worked on its own and in most combinations, but **chorus + reverb**
 
 ### Investigation
 
-1. **Ruled out clipping.** The effect chain was compiled and run on a PC with a simulated plucked-guitar signal near full scale. Chorus + reverb peaked at 0.43, quieter than either effect alone, with no clipped samples. The crackle wasn't a level problem.
-2. **Counted the work per sample.** Disassembling `effects.c` at `-O0` showed the reverb at roughly 900 instructions per sample (8 comb filters × ~62 + 4 allpass filters × ~51 + overhead) and the chorus at about 190 more.
-3. **Checked the hardware configuration.** The I-cache was off, the flash ART accelerator and prefetch were off, and the code runs from flash with 7 wait states. Each instruction fetch stalled the CPU, so 1,100 instructions cost far more than 1,100 cycles.
+1. **Ruled out clipping.** The effect chain was compiled and run on a PC with a simulated plucked-guitar signal near full scale. Chorus + reverb peaked at 0.43, quieter than either effect alone, with no clipped samples.
+2. **Counted the work per sample.** Disassembling `effects.c` at `-O0` showed the reverb at roughly 900 instructions per sample and the chorus at about 190 more.
+3. **Checked the hardware configuration.** The I-cache was off, the flash ART accelerator and prefetch were off, and the code runs from flash with 7 wait states. Each instruction fetch stalled the CPU.
 
 ### Root cause: running out of CPU time
 
-The DSP runs in blocks of 32 samples, and each block must be finished within one block period (~0.67 ms, about 4,500 CPU cycles per sample). Chorus + reverb in a slow `-O0` build with no I-cache took longer than that. When a block isn't finished in time, the DAC DMA plays a half-buffer that's only partly written, which is heard as crackling. Reverb alone just fit, which is why only the heaviest combination failed.
+Each 32-sample block must be finished within one block period (~0.67 ms, about 4,500 CPU cycles per sample). Chorus + reverb in a slow `-O0` build with no I-cache took longer than that, so the DAC DMA played a half-buffer that was only partly written, heard as crackling.
 
 ### The fix
 
-1. **Enabled the instruction cache** (CubeMX → System Core → CORTEX_M7 → CPU ICache). It only caches code, never data, so it's safe with the DMA buffers; the D-cache stays off. This brought the load back under the limit, but with chorus + delay + reverb the peak was still **92%**, too close for comfort.
-2. **Compiled `effects.c` at `-O2`** with a per-file override, leaving the rest of the project at `-O0` so it still debugs normally. Optimization keeps values in registers and inlines the small filter functions, so the DSP code becomes several times faster. Peak load dropped to **19%**.
+1. **Enabled the instruction cache** (CubeMX → System Core → CORTEX_M7 → CPU ICache). It only caches code, never data, so it's safe with the DMA buffers. This brought the load under the limit, but chorus + delay + reverb still peaked at **92%**.
+2. **Compiled `effects.c` at `-O2`** with a per-file override. Peak load dropped to **19%** at the time. With the final four-slot chain (all four slots always running) it measures about **29%**.
 
 ### Measuring DSP load
 
@@ -177,55 +320,99 @@ The DSP runs in blocks of 32 samples, and each block must be finished within one
 |---|---|
 | `dsp_cycles_peak` | Worst-case CPU cycles for one block since power-up |
 | `dsp_load_peak` | The same, as a percentage of the block's time budget |
-| `dsp_overruns` | Number of blocks that took longer than the budget (each one is an audible glitch) |
+| `dsp_overruns` | Blocks that took longer than the budget (each one is an audible glitch) |
 
-The peak and overrun count are also printed over UART. As a rule of thumb, keep the peak under about **70–75%** to leave headroom for the UI (encoder, buttons, LCD) and interrupt jitter. The very first blocks after power-up run with a cold I-cache, so they can inflate the peak slightly. Reset `dsp_cycles_peak` and `dsp_load_peak` to 0 in the debugger to see the steady-state value.
+Keep the peak under about **70–75%** to leave headroom for the UI and interrupt jitter. The first blocks after power-up run with a cold I-cache and can inflate the peak slightly; reset the two peak variables to 0 in the debugger to see the steady-state value.
 
-### Notes for the encoder UI
+### Memory
 
-- **Mark the parameters `volatile`.** At `-O2` the compiler can treat parameters that the code never writes as constants. Once the encoder writes them this stops being an issue, but marking them `volatile` guarantees the DSP interrupt always reads the latest value written by the encoder interrupt. It also makes live-editing in the debugger work again.
-- **Smooth parameter changes.** Sudden jumps in mix, level or delay time can cause clicks or "zipper" noise. Each parameter should glide to its new value over a few milliseconds.
-- **No locks needed for single values.** A 32-bit `float` write is atomic on the Cortex-M7, so the DSP can never read a half-written parameter.
+| What | Size |
+|---|---|
+| Delay line (2 s of 16-bit samples) | 192 KB |
+| Reverb buffers | 55 KB |
+| Chorus and flanger buffers | 4 KB |
+| **Total RAM** | **≈ 250 KB of 512 KB** |
+| Program (flash) | ≈ 48 KB of 2 MB |
 
-## Known Issues
+## Noise
 
-### Audible noise
+The output has more noise than is typical for a guitar signal chain, and it is still present on the finished PCB.
 
-The output has more noise than is typical for a guitar signal chain. Earlier suspects (missing decoupling capacitors and the guitar's pickups) have been ruled out. Further investigation points to three likely sources:
+### Findings
 
-1. **The ADC / digital section.** Changing the input stage's gain with the trimmer has no effect on the noise level, so the noise must enter *after* the gain stage. The output stage has been tested in isolation and is clean, which leaves the ADC → MCU → DAC section as the most likely point of entry.
-2. **Bus grounding instead of star grounding.** The circuit currently shares the breadboard's ground rail. A single-point (star) ground is much less prone to noise, but it can't be implemented properly on a breadboard, so this will have to wait for the move to a PCB.
-3. **Jumper wire and breadboard quality.** Long jumpers and breadboard contacts can pick up and couple noise. It's unclear whether this is the smallest contributor or the largest. Like the grounding issue, it should be resolved by moving to a PCB.
+On the breadboard prototype, missing decoupling capacitors and the guitar's pickups were ruled out, and investigation pointed to three likely sources:
 
-### Current mitigation
+1. **The ADC / digital section.** Changing the input stage's gain with the trimmer had no effect on the noise level, so the noise entered *after* the gain stage. The output stage was tested in isolation and was clean, leaving the ADC → MCU → DAC section as the most likely point of entry.
+2. **Bus grounding instead of star grounding.** The circuit shared the breadboard's ground rail; a single-point (star) ground is much less prone to noise.
+3. **Jumper wire and breadboard quality.** Long jumpers and breadboard contacts can pick up and couple noise.
 
-These are listed in order of impact. Gain staging does most of the work; oversampling gives a smaller but audible improvement on top of it.
+Points 2 and 3 were the reason for moving to a PCB. **The move did not remove the noise**, so breadboard wiring and contacts were not the main cause. That leaves the ADC → MCU → DAC section (point 1) as the leading suspect.
 
-- **Gain staging.** The input trimmer is set to the highest gain possible without clipping, so the guitar signal is as large as possible relative to the noise when it reaches the ADC. A volume potentiometer placed after the final DC-blocking capacitor (just before the output jack) then brings the overall level back down. Because the signal was made much larger than the noise first, turning both down together leaves a much better signal-to-noise ratio.
-- **6× oversampling** in firmware averages out random ADC noise (see [Signal Flow](#signal-flow-current-firmware)). Verified on hardware: it reduces the noise noticeably, but less than gain staging, as expected since averaging only removes random noise, not hum or buzz in the audio band.
-- **Noise gate** effect mutes the remaining hiss between notes (see [Effects](#effects)).
-- The gain trimmer may need retuning for a different guitar or pickup to stay just below clipping on hard picking.
+### Mitigation
+
+Listed in order of impact. Gain staging does most of the work; oversampling adds a small improvement on top.
+
+- **Gain staging.** The input trimmer is set to the highest gain possible without clipping, so the guitar signal is as large as possible relative to the noise when it reaches the ADC. A volume potentiometer after the final DC-blocking capacitor then brings the overall level back down, leaving a much better signal-to-noise ratio. Use the **IN** clip indicator to find the highest clean setting.
+- **6× oversampling** averages out random ADC noise. Verified on hardware: a small but audible improvement, much less than gain staging, since averaging doesn't remove hum or buzz in the audio band.
+- **Noise Gate** effect (selectable in any slot) mutes the remaining hiss between notes.
+
+### Possible next steps
+
+Not tried yet. These target the ADC / digital section, since the layout change ruled out the wiring:
+
+- **Cleaner analog supply and reference.** On the Nucleo board the ADC and DAC reference (VREF+/VDDA) shares the digital 3.3 V supply, so switching noise from the MCU can ride straight into every conversion. Filtering VDDA or using a separate low-noise reference would test this.
+- **External audio codec.** A dedicated codec over I2S/SAI (typically 16–24-bit, with its own analog supply) instead of the internal 12-bit ADC and DAC. This is the usual fix in commercial digital pedals.
+
+## Known Limitations
+
+- **Settings are not saved.** Every power-up starts from the defaults. Saving to flash needs dual-bank flash (or external storage): erasing a sector of the single-bank flash the code runs from would stall the audio for hundreds of milliseconds.
+- **Encoder modes differ in CubeMX.** TIM3 is set to "Encoder Mode TI1 and TI2" while TIM1, TIM4 and TIM8 are "TI1". `input.c` assumes 4 counts per click. If knobs 1, 3 and 4 ever feel half as responsive as knob 2, set them to "TI1 and TI2" too.
+- **One long-press timer.** TIM2 times the most recently pressed encoder button; holding two encoders at once opens the menu only for the last one.
+- **Background noise.** Audible noise remains on the PCB; see [Noise](#noise).
+- **Loud settings can clip.** Level up to +6 dB and high phaser/flanger feedback can push the output past full scale. It's clamped safely and the OUT indicator shows it.
+- **Unused configuration:** the touchscreen pins and onboard LEDs are configured but not used.
 
 ## Course Requirements
 
 | Requirement | Status |
 |---|---|
-| Use interrupts from 2 peripheral modules | **Partially met.** Audio is driven by ADC1's DMA (DMA2 Stream0) interrupts, triggered by TIM6; the DAC side runs on TIM7 + DMA1 Stream5. A second, independent source (EXTI on the footswitches/encoders, once the UI is built) is planned to fully satisfy this. |
-| Use 2 of 3: ADC, PWM, LCD | **Partially met.** ADC is implemented and verified. PWM is intentionally not used (the internal DAC replaces it). An LCD display is planned but not yet implemented. |
+| Use interrupts from 2 peripheral modules | **Met.** DMA (ADC/DAC audio, priority 0), EXTI (on/off buttons, priority 5), TIM2 (long press, priority 6) and SysTick (debouncing). See [Interrupts](#interrupts). |
+| Use 2 of 3: ADC, PWM, LCD | **Met.** ADC (guitar input, 288 kHz, DMA) and LCD (ILI9341 over SPI5). PWM is intentionally not used; the internal DAC replaces it. |
+
+## Development History
+
+| Stage | What changed |
+|---|---|
+| Passthrough | ADC → DAC passthrough, timer-triggered at 48 kHz |
+| Oversampling | 6× oversampling, block-based double-buffered DMA |
+| Effects | Ten effects with hardcoded parameters |
+| Crackling fix | I-cache, `-O2` for `effects.c`, DSP load measurement |
+| Phase 1 | DSP restructured into slots with real-unit parameters, smoothing, crossfades, 2 s delay, reverb decay time, clip detection |
+| Phase 2 | ILI9341 LCD UI with one encoder (driver fixed and sped up) |
+| Phase 3 | Four encoders, on/off buttons, parameter paging, assignable slots with the effect menu |
+| Interrupts | On/off buttons on EXTI, long press on TIM2 (2 s), with fixes for debounce, timing and release handling |
+| PCB | Moved from breadboard to a soldered PCB; the noise level did not change |
+
+`PLAN.md` records the detailed merge plan, design decisions and the bugs found along the way.
 
 ## Roadmap
 
-- [ ] Move from breadboard to a PCB with a single-point (star) ground to address the remaining noise
-- [x] Oversampled, block-based ADC → DSP → DAC pipeline (TIM6/TIM7 + double-buffered DMA)
-- [x] Verify oversampling on hardware (noise reduced; gain staging remains the bigger improvement)
-- [ ] Design and implement the fixed-slot effect architecture (compile-time effect assignment per slot, bypass flags, chained processing)
-- [x] Fix crackling from CPU overrun (I-cache + `-O2` for `effects.c`) and add DSP load measurement
-- [ ] Implement per-slot UI: footswitch (EXTI, on/off), pushbutton (cycle parameters), rotary encoder (adjust value), with `volatile` and smoothed effect parameters
-- [ ] Add LCD display showing the active slot/parameter/value
-- [x] Implement effect algorithms: fuzz, overdrive, distortion, noise gate, phaser, flanger, chorus, tremolo, delay, reverb (hardcoded parameters)
-- [ ] Revisit analog front-end component values if the sample rate or gain staging changes
-- [ ] Move from breadboard to a proper enclosure once the core design is stable
+- [x] Oversampled, block-based ADC → DSP → DAC pipeline
+- [x] Ten effect algorithms
+- [x] Fix crackling from CPU overrun and add DSP load measurement
+- [x] Four-slot effect chain with smoothed parameters and pop-free on/off
+- [x] LCD UI with four encoders and four on/off buttons
+- [x] Assignable slots (effect menu)
+- [x] EXTI and timer interrupts for the buttons
+- [x] Move from breadboard to a PCB
+- [ ] Reduce the remaining noise (filtered analog supply/reference, or an external audio codec; see [Noise](#noise))
+- [ ] Save settings, on/off states and slot layout to flash (dual-bank), with a factory reset (hold slot 1's encoder at power-on)
+- [ ] SPI DMA for the LCD (frees the main loop during redraws)
+- [ ] Move into a proper enclosure
+- [ ] Ideas: presets, tap tempo, more parameters per effect (the UI already supports up to 8)
 
 ## Acknowledgments
 
 - Analog front-end concept and overall project inspiration: [ElectroSmash's Arduino MEGA Guitar Pedal (pedalSHIELD MEGA)](https://www.hackster.io/electrosmash/arduino-mega-guitar-pedal-2bc87a)
+- LCD driver based on Matej Artnak's ILI9341 STM32 driver (MIT License)
+- Reverb based on the Freeverb algorithm by Jezar at Dreampoint

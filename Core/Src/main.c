@@ -21,6 +21,7 @@
 #include "adc.h"
 #include "dac.h"
 #include "dma.h"
+#include "spi.h"
 #include "tim.h"
 #include "usart.h"
 #include "gpio.h"
@@ -29,6 +30,9 @@
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include "effects.h"
+#include "params.h"
+#include "ui.h"
+#include "input.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -137,6 +141,12 @@ int main(void)
   MX_DAC_Init();
   MX_TIM6_Init();
   MX_TIM7_Init();
+  MX_SPI5_Init();
+  MX_TIM3_Init();
+  MX_TIM1_Init();
+  MX_TIM4_Init();
+  MX_TIM8_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
   /* Start the DWT cycle counter used to measure DSP load. */
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -144,6 +154,17 @@ int main(void)
   DWT->CYCCNT = 0;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   dsp_budget_cycles = (SystemCoreClock / OUTPUT_RATE) * BLOCK_SIZE;
+
+  /* Load every effect parameter's default and hand it to the DSP before
+   * audio starts, so the first block already uses the right settings. The
+   * DSP also fades the output in over 50 ms, so power-up doesn't pop. */
+  params_init();
+
+  /* Bring up the display (black screen first, then the full layout) and the
+   * encoders before audio starts. The LCD needs ~250 ms of reset delays, so
+   * doing it now keeps that wait out of the audio path. */
+  ui_init();
+  input_init();
 
   /* Output silence (mid-scale) until the first processed block is ready. */
   for (int i = 0; i < DAC_BUF_LEN; i++) {
@@ -169,10 +190,18 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	int len = snprintf(uart_msg, sizeof(uart_msg), "ADC: %u  DSP peak: %lu%%  overruns: %lu\r\n",
-	                   adc_value, dsp_load_peak, dsp_overruns);
-	HAL_UART_Transmit(&huart3, (uint8_t*)uart_msg, len, HAL_MAX_DELAY);
-	HAL_Delay(100);
+	/* UI runs as often as possible; audio is all in interrupts, so a slow
+	 * redraw here can never cause a glitch. */
+	ui_task();
+
+	/* Debug line over UART twice a second (no HAL_Delay, which would stall the UI) */
+	static uint32_t last_print = 0;
+	if (HAL_GetTick() - last_print >= 500U) {
+	  last_print = HAL_GetTick();
+	  int len = snprintf(uart_msg, sizeof(uart_msg), "ADC: %u  DSP peak: %lu%%  overruns: %lu\r\n",
+	                     adc_value, dsp_load_peak, dsp_overruns);
+	  HAL_UART_Transmit(&huart3, (uint8_t*)uart_msg, len, HAL_MAX_DELAY);
+	}
   }
   /* USER CODE END 3 */
 }
@@ -239,6 +268,7 @@ void SystemClock_Config(void)
 static void process_block(const uint16_t *in, uint16_t *out)
 {
   uint32_t start = DWT->CYCCNT;
+  float samples[BLOCK_SIZE];
 
   for (int i = 0; i < BLOCK_SIZE; i++) {
     uint32_t sum = 0;
@@ -251,9 +281,13 @@ static void process_block(const uint16_t *in, uint16_t *out)
     float avg = (float)sum * (1.0f / OVERSAMPLE_RATIO);
     adc_value = (uint16_t)avg;
 
-    float sample = sample_to_float(avg);
-    sample = process_chain(sample);
-    out[i] = float_to_sample(sample);
+    samples[i] = sample_to_float(avg);
+  }
+
+  effects_process_block(samples, BLOCK_SIZE);
+
+  for (int i = 0; i < BLOCK_SIZE; i++) {
+    out[i] = float_to_sample(samples[i]);
   }
 
   uint32_t cycles = DWT->CYCCNT - start;   /* unsigned math handles wraparound */
