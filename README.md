@@ -4,7 +4,7 @@ A digital guitar multi-effect pedal built on an **STM32F767ZI Nucleo-144** board
 
 ## Overview
 
-Traditional guitar pedals ("stompboxes") are single-purpose and chained together on a pedalboard, each with its own footswitch. Full digital multi-effect units go the other way: any effect in any slot, in any order. This project sits in between, with a pedalboard-like layout and the flexibility to swap effects:
+Digital MCU-made electric guitar multi-effect with four slot and flexibility to swap effects:
 
 - **4 effect slots**, chained left to right, like four pedals on a board.
 - **10 effects** to choose from: distortion, chorus, delay, reverb, fuzz, overdrive, noise gate, phaser, flanger and tremolo. Any effect can go in any slot.
@@ -17,16 +17,15 @@ Audio runs entirely in interrupts at the highest priority, so the display and co
 
 The project is complete and running on a soldered PCB.
 
-- ✅ Analog input conditioning and output stages (gain stage, anti-alias and reconstruction filters, output volume)
-- ✅ Hardware-timed audio: ADC at 288 kHz (6× oversampled), DAC at 48 kHz, double-buffered DMA, about 1.3 ms latency
-- ✅ Ten effects with real-unit parameters (dB, Hz, ms, %, s), smoothed so changes never click
-- ✅ Four assignable slots: hold an encoder for 2 s to choose any effect for that slot; effects swap between slots without pops
-- ✅ ILI9341 LCD user interface: four effect columns, parameter paging, clip indicators, full-screen effect menu
-- ✅ Four rotary encoders (hardware timer encoder mode) with push switches, and four on/off buttons (EXTI interrupts)
-- ✅ DSP load measurement (DWT cycle counter): about 29% peak with all four slots running
-- ✅ Moved from breadboard to a soldered PCB
-- ⚠️ Audible background noise remains on the PCB; gain staging keeps it low (see [Noise](#noise))
-- ⬜ Settings are not saved between power cycles yet (see [Roadmap](#roadmap))
+- Analog input conditioning and output stages (gain stage, anti-alias and reconstruction filters, output volume)
+- Hardware-timed audio: ADC at 288 kHz (6× oversampled), DAC at 48 kHz, double-buffered DMA, about 1.3 ms latency
+- Ten effects with real-unit parameters (dB, Hz, ms, %, s), smoothed so changes never click
+- Four assignable slots: hold an encoder for 2 s to choose any effect for that slot; effects swap between slots without pops
+- ILI9341 LCD user interface: four effect columns, parameter paging, clip indicators, full-screen effect menu
+- Four rotary encoders (hardware timer encoder mode) with push switches, and four on/off buttons (EXTI interrupts)
+- DSP load measurement (DWT cycle counter): about 29% peak with all four slots running
+- Moved from breadboard to a soldered PCB
+- Audible background noise remains on the PCB; gain staging keeps it low (see [Noise](#noise))
 
 ## How to Use
 
@@ -395,21 +394,6 @@ Not tried yet. These target the ADC / digital section, since the layout change r
 
 `PLAN.md` records the detailed merge plan, design decisions and the bugs found along the way.
 
-## Roadmap
-
-- [x] Oversampled, block-based ADC → DSP → DAC pipeline
-- [x] Ten effect algorithms
-- [x] Fix crackling from CPU overrun and add DSP load measurement
-- [x] Four-slot effect chain with smoothed parameters and pop-free on/off
-- [x] LCD UI with four encoders and four on/off buttons
-- [x] Assignable slots (effect menu)
-- [x] EXTI and timer interrupts for the buttons
-- [x] Move from breadboard to a PCB
-- [ ] Reduce the remaining noise (filtered analog supply/reference, or an external audio codec; see [Noise](#noise))
-- [ ] Save settings, on/off states and slot layout to flash (dual-bank), with a factory reset (hold slot 1's encoder at power-on)
-- [ ] SPI DMA for the LCD (frees the main loop during redraws)
-- [ ] Move into a proper enclosure
-- [ ] Ideas: presets, tap tempo, more parameters per effect (the UI already supports up to 8)
 
 ## Acknowledgments
 
